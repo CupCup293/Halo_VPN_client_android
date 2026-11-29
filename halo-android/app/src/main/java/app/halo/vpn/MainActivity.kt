@@ -1,7 +1,9 @@
 package app.halo.vpn
 
 import android.Manifest
+import android.app.UiModeManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
@@ -21,6 +23,7 @@ import app.halo.vpn.ui.HaloRoot
 import app.halo.vpn.ui.HaloTheme
 import app.halo.vpn.ui.LightHalo
 import app.halo.vpn.ui.MainViewModel
+import app.halo.vpn.ui.HaloTvRoot
 import app.halo.vpn.ui.isDark
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -46,7 +49,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        val television = getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        if (!television && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         handle(intent)
@@ -62,7 +67,10 @@ class MainActivity : ComponentActivity() {
                     navigationBarStyle = if (dark) SystemBarStyle.dark(bar) else SystemBarStyle.light(bar, bar),
                 )
             }
-            HaloTheme(theme) { HaloRoot(vm, onConnect = ::connect, onScanQr = ::scanQr) }
+            HaloTheme(theme) {
+                if (television) HaloTvRoot(vm, onConnect = ::connect)
+                else HaloRoot(vm, onConnect = ::connect, onScanQr = ::scanQr)
+            }
         }
     }
 

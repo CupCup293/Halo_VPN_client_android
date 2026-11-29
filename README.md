@@ -1,5 +1,13 @@
 # Halo VPN для Android 0.4.0
 
+## Google TV и Android TV
+
+Отдельный APK **Halo VPN TV** предназначен для Google TV и Android TV на базе Android 10 и новее. После установки приложение появляется на главном экране. Подключение, список серверов, подписки и настройки доступны с пульта. Ссылку подписки можно ввести экранной клавиатурой или вставить из буфера.
+
+Ищите `Halo-VPN-TV-1.0.0.apk` в [релизе Google TV](https://github.com/CupCup293/Halo_VPN_client_android/releases/tag/tv-v1.0.0). Один APK включает ядро для `armeabi-v7a`, `arm64-v8a` и `x86_64`. Установщик подписан тестовым Android-ключом. Для обновления поверх него требуется тот же ключ.
+
+Для сборки на Linux установите SDK 37.0 и NDK r28c, укажите `ANDROID_NDK_HOME`, затем из каталога `halo-android` запустите `bash core/build-tv.sh` и `bash gradlew :app:assembleRelease -PhaloTvApk=true`.
+
 Версия для телефонов Samsung Galaxy (One UI 2+, Android 10+). Режимы и правила такие же, как в Halo VPN для Windows.
 
 ## Что умеет
