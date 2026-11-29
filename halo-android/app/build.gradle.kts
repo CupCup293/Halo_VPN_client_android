@@ -4,6 +4,7 @@
 }
 
 val tvApk = providers.gradleProperty("haloTvApk").map { it == "true" }.orElse(false).get()
+val universalApk = tvApk || providers.gradleProperty("haloUniversalAndroidApk").map { it == "true" }.orElse(false).get()
 
 android {
     namespace = "app.halo.vpn"
@@ -16,7 +17,7 @@ android {
         versionCode = if (tvApk) 1 else 10
         versionName = if (tvApk) "1.0.0-tv" else "1.0.0"
         manifestPlaceholders["haloAppLabel"] = if (tvApk) "Halo VPN TV" else "Halo VPN"
-        if (tvApk) ndk.abiFilters += setOf("armeabi-v7a", "arm64-v8a", "x86_64")
+        if (universalApk) ndk.abiFilters += setOf("armeabi-v7a", "arm64-v8a", "x86_64")
     }
 
     buildTypes {
@@ -36,7 +37,7 @@ android {
     // ÐžÑ‚Ð´ÐµÐ»ÑŒÐ½Ñ‹Ð¹ APK Ð½Ð° Ð°Ñ€Ñ…Ð¸Ñ‚ÐµÐºÑ‚ÑƒÑ€Ñƒ: arm64-v8a â€” Ñ‚ÐµÐ»ÐµÑ„Ð¾Ð½Ñ‹ Galaxy, x86_64 â€” ÑÐ¼ÑƒÐ»ÑÑ‚Ð¾Ñ€ Ð½Ð° ÐºÐ¾Ð¼Ð¿ÑŒÑŽÑ‚ÐµÑ€Ðµ.
     splits {
         abi {
-            isEnable = !tvApk
+            isEnable = !universalApk
             reset()
             include("arm64-v8a", "x86_64")
             isUniversalApk = false

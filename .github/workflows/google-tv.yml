@@ -1,4 +1,4 @@
-name: Google TV APK
+name: Android and Google TV APKs
 
 on:
   push:
@@ -68,10 +68,31 @@ jobs:
           done
           cd artifacts
           sha256sum Halo-VPN-TV-1.0.0.apk > Halo-VPN-TV-1.0.0.apk.sha256
+      - name: Assemble universal Android phone APK
+        working-directory: halo-android
+        run: bash gradlew --no-daemon :app:assembleRelease -PhaloUniversalAndroidApk=true
+      - name: Verify Android phone package
+        shell: bash
+        run: |
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          apk='artifacts/Halo-VPN-Android-1.0.0.apk'
+          cp halo-android/app/build/outputs/apk/release/app-release.apk "$apk"
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" > artifacts/android-badging.txt
+          grep -F "name='app.halo.vpn' versionCode='10' versionName='1.0.0'" artifacts/android-badging.txt
+          grep -F "sdkVersion:'29'" artifacts/android-badging.txt
+          unzip -Z1 "$apk" > artifacts/android-apk-files.txt
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            grep -Fx "lib/$abi/libhalo.so" artifacts/android-apk-files.txt
+          done
+          cd artifacts
+          sha256sum Halo-VPN-Android-1.0.0.apk > Halo-VPN-Android-1.0.0.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: halo-google-tv
-          path: artifacts/Halo-VPN-TV-*
+          name: halo-android-apks
+          path: |
+            artifacts/Halo-VPN-TV-*
+            artifacts/Halo-VPN-Android-*
           if-no-files-found: error
 
   publish:
@@ -84,21 +105,39 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: halo-google-tv
-      - name: Publish the TV APK
+          name: halo-android-apks
+      - name: Publish the TV and phone APKs
         shell: bash
         run: |
           tag=tv-v1.0.0
           apk=Halo-VPN-TV-1.0.0.apk
+          phone=Halo-VPN-Android-1.0.0.apk
           sha256sum --check "$apk.sha256"
+          sha256sum --check "$phone.sha256"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ]; then
+              assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+              if grep -Fxq "$phone" <<< "$assets"; then
+                tmp=$(mktemp -d)
+                gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$phone" --dir "$tmp"
+                (cd "$tmp" && sha256sum "$phone") > "$phone.sha256"
+              else
+                gh release upload "$tag" "$phone" --repo "$GITHUB_REPOSITORY"
+              fi
+              if ! grep -Fxq "$phone.sha256" <<< "$assets"; then
+                gh release upload "$tag" "$phone.sha256" --repo "$GITHUB_REPOSITORY"
+              else
+                gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$phone.sha256" --dir "$(pwd)/published"
+                if ! cmp -s "$phone.sha256" "published/$phone.sha256"; then
+                  gh release upload "$tag" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+                fi
+              fi
               exit 0
             fi
-            gh release upload "$tag" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" "$apk" "$apk.sha256" "$phone" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --draft --title 'Halo VPN for Google TV 1.0.0' \
-              --notes 'APK для Google TV и Android TV 10+. Управление пультом, поиск и выбор серверов, импорт подписки по ссылке, выбор режима туннелирования. В APK включено ядро для ARM32, ARM64 и x86_64. Сборка подписана тестовым Android-ключом.'
+            gh release create "$tag" "$apk" "$apk.sha256" "$phone" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --draft --title 'Halo VPN for Android and Google TV 1.0.0' \
+              --notes 'Отдельные APK для телефонов Android и телевизоров Google TV / Android TV. Поддерживаются Android 10+, ARM32, ARM64 и x86_64. Сборки подписаны тестовым Android-ключом.'
           fi
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
