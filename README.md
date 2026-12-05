@@ -1,12 +1,12 @@
-# Halo VPN для Android 0.4.0
+# Halo VPN для Android
 
-Для телефонов с Android 10 и новее используйте `Halo-VPN-Android-1.0.0.apk` из [общего релиза Android и Google TV](https://github.com/CupCup293/Halo_VPN_client_android/releases/tag/tv-v1.0.0). Этот APK содержит ядро для ARM32, ARM64 и x86‑64. Сборка подписана тестовым ключом, поэтому для установки поверх имеющейся версии подписи должны совпадать.
+Для телефонов с Android 10 и новее используйте `Halo-VPN-Android-<версия>.apk` из [последнего релиза Android и Google TV](https://github.com/CupCup293/Halo_VPN_client_android/releases/latest). Этот APK содержит ядро для ARM32, ARM64 и x86‑64. Сборка подписана тестовым ключом, поэтому для установки поверх имеющейся версии подписи должны совпадать.
 
 ## Google TV и Android TV
 
 Отдельный APK **Halo VPN TV** предназначен для Google TV и Android TV на базе Android 10 и новее. После установки приложение появляется на главном экране. Подключение, список серверов, подписки и настройки доступны с пульта. Ссылку подписки можно ввести экранной клавиатурой или вставить из буфера.
 
-Ищите `Halo-VPN-TV-1.0.0.apk` в [релизе Google TV](https://github.com/CupCup293/Halo_VPN_client_android/releases/tag/tv-v1.0.0). Один APK включает ядро для `armeabi-v7a`, `arm64-v8a` и `x86_64`. Установщик подписан тестовым Android-ключом. Для обновления поверх него требуется тот же ключ.
+Ищите `Halo-VPN-TV-<версия>.apk` в [последнем релизе Google TV](https://github.com/CupCup293/Halo_VPN_client_android/releases/latest). Один APK включает ядро для `armeabi-v7a`, `arm64-v8a` и `x86_64`. Установщик подписан тестовым Android-ключом. Для обновления поверх него требуется тот же ключ.
 
 Для сборки на Linux установите SDK 37.0 и NDK r28c, укажите `ANDROID_NDK_HOME`, затем из каталога `halo-android` запустите `bash core/build-tv.sh` и `bash gradlew :app:assembleRelease -PhaloTvApk=true`.
 
@@ -118,6 +118,10 @@ powershell -ExecutionPolicy Bypass -File core\build.ps1   # ядро: arm64-v8a 
 - `app-x86_64-release.apk` — для эмулятора.
 
 Без ядра приложение тоже собирается: все экраны работают, только подключиться нельзя.
+
+## Публикация APK
+
+Push в `main` только собирает и проверяет APK; результаты появляются в артефактах Actions. Для нового релиза увеличьте `haloReleaseVersion` и оба кода версии в `halo-android/gradle.properties`. Запустите workflow **Android and Google TV APKs** вручную на `main` и укажите новую версию в `publish_version`. Пустое поле запускает только сборку. Если тег уже существует, workflow завершится ошибкой и не заменит прежние APK.
 
 ## Чего пока нет (следующие шаги)
 

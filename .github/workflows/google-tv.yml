@@ -7,6 +7,11 @@ on:
       - 'halo-android/**'
       - '.github/workflows/google-tv.yml'
   workflow_dispatch:
+    inputs:
+      publish_version:
+        description: 'Version to publish (must match haloReleaseVersion); leave blank to only build'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -19,8 +24,34 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.release_version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read package versions
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.publish_version }}
+        run: |
+          props=halo-android/gradle.properties
+          read_prop() {
+            awk -F= -v key="$1" '$1 == key { print $2; n++ } END { if (n != 1) exit 1 }' "$props"
+          }
+          version=$(read_prop haloReleaseVersion)
+          android_code=$(read_prop haloAndroidVersionCode)
+          tv_code=$(read_prop haloTvVersionCode)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$android_code" =~ ^[1-9][0-9]*$ && "$tv_code" =~ ^[1-9][0-9]*$ ]]
+          if [[ -n "$REQUESTED_VERSION" && "$REQUESTED_VERSION" != "$version" ]]; then
+            echo "Requested publish version must match haloReleaseVersion ($version)" >&2
+            exit 1
+          fi
+          echo "release_version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "HALO_RELEASE_VERSION=$version"
+            echo "HALO_ANDROID_VERSION_CODE=$android_code"
+            echo "HALO_TV_VERSION_CODE=$tv_code"
+          } >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -56,18 +87,19 @@ jobs:
         run: |
           tools="$ANDROID_HOME/build-tools/37.0.0"
           mkdir -p artifacts
-          apk='artifacts/Halo-VPN-TV-1.0.0.apk'
+          filename="Halo-VPN-TV-$HALO_RELEASE_VERSION.apk"
+          apk="artifacts/$filename"
           cp halo-android/app/build/outputs/apk/release/app-release.apk "$apk"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > artifacts/badging.txt
-          grep -F "name='app.halo.vpn.tv'" artifacts/badging.txt
+          grep -F "name='app.halo.vpn.tv' versionCode='$HALO_TV_VERSION_CODE' versionName='$HALO_RELEASE_VERSION-tv'" artifacts/badging.txt
           grep -F 'leanback-launchable-activity' artifacts/badging.txt
           unzip -Z1 "$apk" > artifacts/apk-files.txt
           for abi in armeabi-v7a arm64-v8a x86_64; do
             grep -Fx "lib/$abi/libhalo.so" artifacts/apk-files.txt
           done
           cd artifacts
-          sha256sum Halo-VPN-TV-1.0.0.apk > Halo-VPN-TV-1.0.0.apk.sha256
+          sha256sum "$filename" > "$filename.sha256"
       - name: Assemble universal Android phone APK
         working-directory: halo-android
         run: bash gradlew --no-daemon :app:assembleRelease -PhaloUniversalAndroidApk=true
@@ -75,18 +107,19 @@ jobs:
         shell: bash
         run: |
           tools="$ANDROID_HOME/build-tools/37.0.0"
-          apk='artifacts/Halo-VPN-Android-1.0.0.apk'
+          filename="Halo-VPN-Android-$HALO_RELEASE_VERSION.apk"
+          apk="artifacts/$filename"
           cp halo-android/app/build/outputs/apk/release/app-release.apk "$apk"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > artifacts/android-badging.txt
-          grep -F "name='app.halo.vpn' versionCode='10' versionName='1.0.0'" artifacts/android-badging.txt
+          grep -F "name='app.halo.vpn' versionCode='$HALO_ANDROID_VERSION_CODE' versionName='$HALO_RELEASE_VERSION'" artifacts/android-badging.txt
           grep -F "sdkVersion:'29'" artifacts/android-badging.txt
           unzip -Z1 "$apk" > artifacts/android-apk-files.txt
           for abi in armeabi-v7a arm64-v8a x86_64; do
             grep -Fx "lib/$abi/libhalo.so" artifacts/android-apk-files.txt
           done
           cd artifacts
-          sha256sum Halo-VPN-Android-1.0.0.apk > Halo-VPN-Android-1.0.0.apk.sha256
+          sha256sum "$filename" > "$filename.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: halo-android-apks
@@ -96,48 +129,33 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_version != ''
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      HALO_RELEASE_VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: halo-android-apks
-      - name: Publish the TV and phone APKs
+      - name: Publish the verified TV and phone APKs
         shell: bash
         run: |
-          tag=tv-v1.0.0
-          apk=Halo-VPN-TV-1.0.0.apk
-          phone=Halo-VPN-Android-1.0.0.apk
+          tag="tv-v$HALO_RELEASE_VERSION"
+          apk="Halo-VPN-TV-$HALO_RELEASE_VERSION.apk"
+          phone="Halo-VPN-Android-$HALO_RELEASE_VERSION.apk"
           sha256sum --check "$apk.sha256"
           sha256sum --check "$phone.sha256"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ]; then
-              assets=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-              if grep -Fxq "$phone" <<< "$assets"; then
-                tmp=$(mktemp -d)
-                gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$phone" --dir "$tmp"
-                (cd "$tmp" && sha256sum "$phone") > "$phone.sha256"
-              else
-                gh release upload "$tag" "$phone" --repo "$GITHUB_REPOSITORY"
-              fi
-              if ! grep -Fxq "$phone.sha256" <<< "$assets"; then
-                gh release upload "$tag" "$phone.sha256" --repo "$GITHUB_REPOSITORY"
-              else
-                gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$phone.sha256" --dir "$(pwd)/published"
-                if ! cmp -s "$phone.sha256" "published/$phone.sha256"; then
-                  gh release upload "$tag" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --clobber
-                fi
-              fi
-              exit 0
-            fi
-            gh release upload "$tag" "$apk" "$apk.sha256" "$phone" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$tag" "$apk" "$apk.sha256" "$phone" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --draft --title 'Halo VPN for Android and Google TV 1.0.0' \
-              --notes 'Отдельные APK для телефонов Android и телевизоров Google TV / Android TV. Поддерживаются Android 10+, ARM32, ARM64 и x86_64. Сборки подписаны тестовым Android-ключом.'
-          fi
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          tag_status=0
+          git ls-remote --exit-code --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$tag" || tag_status=$?
+          case "$tag_status" in
+            0) echo "Tag $tag already exists; bump the version instead of replacing a release." >&2; exit 1 ;;
+            2) ;; # No matching remote tag.
+            *) echo "Could not check tags; not publishing." >&2; exit 1 ;;
+          esac
+          gh release create "$tag" "$apk" "$apk.sha256" "$phone" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Halo VPN for Android and Google TV $HALO_RELEASE_VERSION" \
+            --notes 'Отдельные APK для Android и Android TV / Google TV. Android 10+, ARM32, ARM64 и x86_64. Сборки подписаны тестовым ключом.'
