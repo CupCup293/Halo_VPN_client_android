@@ -24,6 +24,8 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    env:
+      PUBLISH_APKS: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_version != '' }}
     outputs:
       version: ${{ steps.version.outputs.release_version }}
     steps:
@@ -79,50 +81,72 @@ jobs:
           echo "ANDROID_NDK_HOME=$sdk/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Build native VPN core for three architectures
         run: bash halo-android/core/build-tv.sh
-      - name: Assemble release APK
+      - name: Assemble Google TV APK
         working-directory: halo-android
-        run: bash gradlew --no-daemon :app:assembleRelease -PhaloTvApk=true
-      - name: Verify signed package and native libraries
         shell: bash
         run: |
-          tools="$ANDROID_HOME/build-tools/37.0.0"
-          mkdir -p artifacts
-          filename="Halo-VPN-TV-$HALO_RELEASE_VERSION.apk"
-          apk="artifacts/$filename"
-          cp halo-android/app/build/outputs/apk/release/app-release.apk "$apk"
-          "$tools/apksigner" verify --verbose "$apk"
-          "$tools/aapt" dump badging "$apk" > artifacts/badging.txt
-          grep -F "name='app.halo.vpn.tv' versionCode='$HALO_TV_VERSION_CODE' versionName='$HALO_RELEASE_VERSION-tv'" artifacts/badging.txt
-          grep -F 'leanback-launchable-activity' artifacts/badging.txt
-          unzip -Z1 "$apk" > artifacts/apk-files.txt
-          for abi in armeabi-v7a arm64-v8a x86_64; do
-            grep -Fx "lib/$abi/libhalo.so" artifacts/apk-files.txt
-          done
-          cd artifacts
-          sha256sum "$filename" > "$filename.sha256"
+          bash gradlew --no-daemon :app:assembleRelease -PhaloTvApk=true -PhaloUnsignedRelease="$PUBLISH_APKS"
+          package=app-release
+          if [[ "$PUBLISH_APKS" == true ]]; then package+=-unsigned; fi
+          mkdir -p ../artifacts
+          cp "app/build/outputs/apk/release/$package.apk" "../artifacts/Halo-VPN-TV-$HALO_RELEASE_VERSION.apk"
       - name: Assemble universal Android phone APK
         working-directory: halo-android
-        run: bash gradlew --no-daemon :app:assembleRelease -PhaloUniversalAndroidApk=true
-      - name: Verify Android phone package
+        shell: bash
+        run: |
+          bash gradlew --no-daemon :app:assembleRelease -PhaloUniversalAndroidApk=true -PhaloUnsignedRelease="$PUBLISH_APKS"
+          package=app-release
+          if [[ "$PUBLISH_APKS" == true ]]; then package+=-unsigned; fi
+          cp "app/build/outputs/apk/release/$package.apk" "../artifacts/Halo-VPN-Android-$HALO_RELEASE_VERSION.apk"
+      - name: Sign Android phone APK with the published signing identity
+        if: env.PUBLISH_APKS == 'true'
+        shell: bash
+        env:
+          HALO_EXPECTED_CERT_SHA256: 3844cda0a8969764b804e9ebc3250eccad2cd344aea28619d67e8ef0c68b1629
+          HALO_KEYSTORE_B64: ${{ secrets.HALO_ANDROID_KEYSTORE_B64 }}
+          HALO_KEYSTORE_PASSWORD: ${{ secrets.HALO_ANDROID_KEYSTORE_PASSWORD }}
+          HALO_KEY_ALIAS: ${{ secrets.HALO_ANDROID_KEY_ALIAS }}
+          HALO_KEY_PASSWORD: ${{ secrets.HALO_ANDROID_KEY_PASSWORD }}
+        run: bash halo-android/tools/sign-release-apk.sh "$ANDROID_HOME/build-tools/37.0.0" "artifacts/Halo-VPN-Android-$HALO_RELEASE_VERSION.apk"
+      - name: Sign Google TV APK with the published signing identity
+        if: env.PUBLISH_APKS == 'true'
+        shell: bash
+        env:
+          HALO_EXPECTED_CERT_SHA256: 634a32aa991eaa0d1389f585fada116f4fc19582557d231ff324f2fd2217aeb0
+          HALO_KEYSTORE_B64: ${{ secrets.HALO_TV_KEYSTORE_B64 }}
+          HALO_KEYSTORE_PASSWORD: ${{ secrets.HALO_TV_KEYSTORE_PASSWORD }}
+          HALO_KEY_ALIAS: ${{ secrets.HALO_TV_KEY_ALIAS }}
+          HALO_KEY_PASSWORD: ${{ secrets.HALO_TV_KEY_PASSWORD }}
+        run: bash halo-android/tools/sign-release-apk.sh "$ANDROID_HOME/build-tools/37.0.0" "artifacts/Halo-VPN-TV-$HALO_RELEASE_VERSION.apk"
+      - name: Verify both APKs and generate checksums
         shell: bash
         run: |
           tools="$ANDROID_HOME/build-tools/37.0.0"
-          filename="Halo-VPN-Android-$HALO_RELEASE_VERSION.apk"
-          apk="artifacts/$filename"
-          cp halo-android/app/build/outputs/apk/release/app-release.apk "$apk"
-          "$tools/apksigner" verify --verbose "$apk"
-          "$tools/aapt" dump badging "$apk" > artifacts/android-badging.txt
-          grep -F "name='app.halo.vpn' versionCode='$HALO_ANDROID_VERSION_CODE' versionName='$HALO_RELEASE_VERSION'" artifacts/android-badging.txt
-          grep -F "sdkVersion:'29'" artifacts/android-badging.txt
-          unzip -Z1 "$apk" > artifacts/android-apk-files.txt
-          for abi in armeabi-v7a arm64-v8a x86_64; do
-            grep -Fx "lib/$abi/libhalo.so" artifacts/android-apk-files.txt
-          done
           cd artifacts
-          sha256sum "$filename" > "$filename.sha256"
+          check_native_libraries() {
+            unzip -Z1 "$1" > apk-files.txt
+            for abi in armeabi-v7a arm64-v8a x86_64; do
+              grep -Fx "lib/$abi/libhalo.so" apk-files.txt
+            done
+          }
+          tv="Halo-VPN-TV-$HALO_RELEASE_VERSION.apk"
+          "$tools/apksigner" verify --verbose "$tv"
+          "$tools/aapt" dump badging "$tv" > tv-badging.txt
+          grep -F "name='app.halo.vpn.tv' versionCode='$HALO_TV_VERSION_CODE' versionName='$HALO_RELEASE_VERSION-tv'" tv-badging.txt
+          grep -F 'leanback-launchable-activity' tv-badging.txt
+          check_native_libraries "$tv"
+          sha256sum "$tv" > "$tv.sha256"
+
+          phone="Halo-VPN-Android-$HALO_RELEASE_VERSION.apk"
+          "$tools/apksigner" verify --verbose "$phone"
+          "$tools/aapt" dump badging "$phone" > android-badging.txt
+          grep -F "name='app.halo.vpn' versionCode='$HALO_ANDROID_VERSION_CODE' versionName='$HALO_RELEASE_VERSION'" android-badging.txt
+          grep -F "sdkVersion:'29'" android-badging.txt
+          check_native_libraries "$phone"
+          sha256sum "$phone" > "$phone.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: halo-android-apks
+          name: ${{ env.PUBLISH_APKS == 'true' && 'halo-android-apks-signed-release' || 'halo-android-apks-ci-test-only' }}
           path: |
             artifacts/Halo-VPN-TV-*
             artifacts/Halo-VPN-Android-*
@@ -140,7 +164,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: halo-android-apks
+          name: halo-android-apks-signed-release
       - name: Publish the verified TV and phone APKs
         shell: bash
         run: |
@@ -158,4 +182,4 @@ jobs:
           esac
           gh release create "$tag" "$apk" "$apk.sha256" "$phone" "$phone.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Halo VPN for Android and Google TV $HALO_RELEASE_VERSION" \
-            --notes 'Отдельные APK для Android и Android TV / Google TV. Android 10+, ARM32, ARM64 и x86_64. Сборки подписаны тестовым ключом.'
+            --notes 'Отдельные APK для Android и Android TV / Google TV. Android 10+, ARM32, ARM64 и x86_64. Подписи проверены на совместимость с предыдущим релизом.'
