@@ -97,8 +97,16 @@ class HaloVpnService : VpnService() {
     private fun connect(auto: Boolean = false) {
         Engine.setState(VpnState.Connecting)
         refreshTile()
+        val store = Store(this)
+        if (store.activeSubs.isEmpty()) {
+            fail("Нет подписки. Добавьте её во вкладке «Доступ».")
+            return
+        }
         val pfd = try {
-            builder().establish()
+            builder(store).establish()
+        } catch (e: NoSelectedApps) {
+            fail("Для режима «Выбранные» выберите хотя бы одно установленное приложение.")
+            return
         } catch (e: Exception) {
             null
         }
@@ -116,6 +124,10 @@ class HaloVpnService : VpnService() {
             fail(err)
             return
         }
+        if (store.activeSubs.isEmpty()) {
+            fail("Нет подписки. Добавьте её во вкладке «Доступ».")
+            return
+        }
         Store(this).lockdown = Build.VERSION.SDK_INT >= 29 && isLockdownEnabled
         HaloLog.i("vpn", "подключено · постоянный VPN: ${Build.VERSION.SDK_INT >= 29 && isAlwaysOn} · Kill Switch: ${Store(this).lockdown}")
         val since = (Engine.state.value as? VpnState.On)?.since ?: System.currentTimeMillis()
@@ -129,8 +141,9 @@ class HaloVpnService : VpnService() {
         scope.launch { rankAll() }
     }
 
-    private fun builder(): Builder {
-        val store = Store(this)
+    private class NoSelectedApps : IllegalStateException()
+
+    private fun builder(store: Store): Builder {
         val b = Builder()
             .setSession("Halo VPN")
             .setMtu(HaloNet.MTU)
@@ -145,10 +158,18 @@ class HaloVpnService : VpnService() {
             )
         b.setMetered(false)
         val selected = store.vpnApps - packageName
-        if (store.appsMode == AppsMode.Selected && selected.isNotEmpty()) {
+        if (store.appsMode == AppsMode.Selected) {
             var added = 0
-            for (app in selected) if (runCatching { b.addAllowedApplication(app) }.isSuccess) added++
-            if (added == 0) b.addDisallowedApplication(packageName)
+            for (app in selected) {
+                try {
+                    b.addAllowedApplication(app)
+                    added++
+                } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                    // Удалённое приложение могло остаться в сохранённом списке.
+                }
+            }
+            // Пустой allowlist на Android означает все приложения, а не ни одного.
+            if (added == 0) throw NoSelectedApps()
         } else {
             b.addDisallowedApplication(packageName)
             if (store.appsMode == AppsMode.Except) for (app in store.bypassApps - packageName) runCatching { b.addDisallowedApplication(app) }
@@ -286,6 +307,7 @@ class HaloVpnService : VpnService() {
         }
     }
 
+    @Synchronized
     private fun disconnect() {
         HaloLog.i("vpn", "отключено")
         stats?.cancel()
@@ -304,6 +326,7 @@ class HaloVpnService : VpnService() {
         HaloLog.e("vpn", "не удалось подключиться: $message")
         watchdog?.cancel()
         stats?.cancel()
+        Engine.currentServer = null
         Engine.tunFd = null
         Store(this).wantOn = false
         if (MainActivity.visible) Engine.apply(this, null) else Engine.stop()

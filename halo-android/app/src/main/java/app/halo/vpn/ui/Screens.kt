@@ -952,7 +952,7 @@ fun SettingsScreen(vm: MainViewModel, open: (String) -> Unit) {
                 "Приложения",
                 when {
                     blocked.isNotEmpty() -> "Без сети: ${blocked.size}"
-                    appsMode == AppsMode.Selected && vpnApps.isNotEmpty() -> "Через VPN — только выбранные (${vpnApps.size})"
+                    appsMode == AppsMode.Selected -> if (vpnApps.isEmpty()) "Выберите приложения для VPN" else "Через VPN — только выбранные (${vpnApps.size})"
                     appsMode == AppsMode.Except && bypass.isNotEmpty() -> "Мимо VPN: ${bypass.size}"
                     else -> "Все приложения — по режиму"
                 },
@@ -1105,7 +1105,7 @@ fun AppsScreen(vm: MainViewModel, onBack: () -> Unit) {
         Segmented(listOf(AppsMode.Selected, AppsMode.Except), mode, { if (it == AppsMode.Selected) "Выбранные" else "Кроме них" }) { vm.setAppsMode(it) }
         if (search != null) Field(search!!, { search = it }, "Название приложения")
         if (mode == AppsMode.Selected && vpnApps.isEmpty()) {
-            T("Ничего не выбрано — пока через VPN идут все приложения.", color = c.muted, lines = 2)
+            T("Выберите хотя бы одно установленное приложение, чтобы подключить VPN.", color = c.muted, lines = 2)
         }
         T("⛔ — запретить приложению сеть, пока VPN включён. Работает как файрвол.", color = c.muted, lines = 2)
         val list = order?.filter { search.isNullOrBlank() || it.label.contains(search!!, true) }

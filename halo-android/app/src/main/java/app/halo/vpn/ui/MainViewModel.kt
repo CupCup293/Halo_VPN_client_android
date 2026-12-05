@@ -338,7 +338,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (store.activeSubId == id) store.activeSubId = store.subscriptions.firstOrNull()?.id
         subs.value = store.subscriptions
         activeSub.value = store.activeSub?.id
-        reapply()
+        val state = vpn.value
+        if (store.activeSubs.isEmpty() && (state is VpnState.On || state is VpnState.Connecting)) {
+            disconnect()
+        } else {
+            reapply()
+        }
     }
 
     /** «Обновить»: все подписки — остаток и срок; активная — ещё и список серверов. */
@@ -406,7 +411,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // Список приложений туннеля задаётся при его создании — пересоздаём туннель.
     private fun reconnectIfOn() {
-        if (vpn.value is VpnState.On) HaloVpnService.start(getApplication(), HaloVpnService.ACTION_RECONNECT)
+        val state = vpn.value
+        if (state is VpnState.On || state is VpnState.Connecting) {
+            HaloVpnService.start(getApplication(), HaloVpnService.ACTION_RECONNECT)
+        }
     }
 
     /** Новый конфиг — без разрыва туннеля (ядро не трогает tun, если его настройки не поменялись). */
