@@ -5,6 +5,7 @@
 
 val tvApk = providers.gradleProperty("haloTvApk").map { it == "true" }.orElse(false).get()
 val universalApk = tvApk || providers.gradleProperty("haloUniversalAndroidApk").map { it == "true" }.orElse(false).get()
+val unsignedRelease = providers.gradleProperty("haloUnsignedRelease").map { it == "true" }.orElse(false).get()
 
 android {
     namespace = "app.halo.vpn"
@@ -26,8 +27,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // ÐŸÐ¾ÐºÐ° Ð¿Ð¾Ð´Ð¿Ð¸ÑÑ‹Ð²Ð°ÐµÐ¼ Ð¾Ñ‚Ð»Ð°Ð´Ð¾Ñ‡Ð½Ñ‹Ð¼ ÐºÐ»ÑŽÑ‡Ð¾Ð¼, Ñ‡Ñ‚Ð¾Ð±Ñ‹ APK ÑÑ‚Ð°Ð²Ð¸Ð»ÑÑ Ð½Ð° Ñ‚ÐµÐ»ÐµÑ„Ð¾Ð½. Ð¡Ð²Ð¾Ð¹ ÐºÐ»ÑŽÑ‡ â€” Ð¿ÐµÑ€ÐµÐ´ Ð¿ÑƒÐ±Ð»Ð¸ÐºÐ°Ñ†Ð¸ÐµÐ¹.
-            signingConfig = signingConfigs.getByName("debug")
+            // Local/CI test APKs only. Public APKs are signed and verified by the release workflow.
+            signingConfig = if (unsignedRelease) null else signingConfigs.getByName("debug")
         }
     }
     compileOptions {
