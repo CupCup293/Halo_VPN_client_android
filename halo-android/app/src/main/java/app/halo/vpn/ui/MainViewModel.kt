@@ -96,6 +96,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val checkSeconds = MutableStateFlow(store.checkSeconds)
 
     // Проверка
+    private var checksJob: Job? = null
     val ipDirect = MutableStateFlow<Check<IpInfo>>(Check.Idle)
     val ipVpn = MutableStateFlow<Check<IpInfo>>(Check.Idle)
     val services = MutableStateFlow<Map<String, Check<Int>>>(emptyMap())
@@ -505,17 +506,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Проверка ----------
 
-    fun runChecks() = viewModelScope.launch(Dispatchers.IO) {
-        if (!Engine.coreRunning) Engine.ensureIdle(getApplication())
-        ipDirect.value = Check.Running
-        ipVpn.value = Check.Running
-        services.value = SERVICES.associate { it.first to Check.Running }
-        launch { ipDirect.value = runCatching { Check.Done(api.ipDirect()) }.getOrElse { Check.Failed } }
-        launch { ipVpn.value = runCatching { Check.Done(api.ipVpn()) }.getOrElse { Check.Failed } }
-        SERVICES.forEach { (name, url) ->
+    fun runChecks() {
+        if (checksJob?.isActive == true) return
+        checksJob = viewModelScope.launch {
+            ipDirect.value = Check.Running
+            ipVpn.value = Check.Running
+            services.value = SERVICES.associate { it.first to Check.Running }
+            val ready = withContext(Dispatchers.IO) {
+                runCatching { Engine.ensureIdle(getApplication()) == null }.getOrDefault(false)
+            }
+            if (!ready) {
+                ipDirect.value = Check.Failed
+                ipVpn.value = Check.Failed
+                services.value = SERVICES.associate { it.first to Check.Failed }
+                return@launch
+            }
             launch {
-                val r = api.checkSite(url)
-                services.value = services.value + (name to (if (r != null) Check.Done(r) else Check.Failed))
+                ipDirect.value = withContext(Dispatchers.IO) {
+                    runCatching { Check.Done(api.ipDirect()) }.getOrElse { Check.Failed }
+                }
+            }
+            launch {
+                ipVpn.value = withContext(Dispatchers.IO) {
+                    runCatching { Check.Done(api.ipVpn()) }.getOrElse { Check.Failed }
+                }
+            }
+            SERVICES.forEach { (name, url) ->
+                launch {
+                    val elapsed = withContext(Dispatchers.IO) { api.checkSite(url) }
+                    // Requests run concurrently; the main dispatcher alone updates the result map.
+                    services.value = services.value + (name to (if (elapsed != null) Check.Done(elapsed) else Check.Failed))
+                }
             }
         }
     }
