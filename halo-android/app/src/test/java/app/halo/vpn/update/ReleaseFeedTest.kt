@@ -27,7 +27,7 @@ class ReleaseFeedTest {
         val value = feed()
         listOf(
             value.replace("\"schema\":1", "\"schema\":0"),
-            value.replace("\"bytes\":123", "\"bytes\":157286401"),
+            value.replace("\"bytes\":123", "\"bytes\":${maxApkBytes + 1}"),
             value.replace("\"bytes\":123", "\"bytes\":0"),
             value.replace(digest, "a".repeat(63)),
             value.replace("Halo-VPN-Android-1.1.0.apk", "Halo-VPN-TV-1.1.0.apk"),
@@ -35,6 +35,16 @@ class ReleaseFeedTest {
             value.replace("\"version\":\"1.1.0\"", "\"version\":\"../1.1.0\""),
             value.replace("\"versionCode\":11", "\"versionCode\":0"),
         ).forEach { assertTrue(runCatching { readReleaseFeed(it, false) }.isFailure) }
+    }
+
+    @Test fun acceptsBothPublishedUniversalApkSizesWithoutUnboundedDownloads() {
+        val universal = feed().replace("\"bytes\":123", "\"bytes\":200887978")
+            .replace("\"bytes\":567", "\"bytes\":200887998")
+        assertEquals(200887978L, readReleaseFeed(universal, false).bytes)
+        assertEquals(200887998L, readReleaseFeed(universal, true).bytes)
+        assertTrue(runCatching {
+            readReleaseFeed(universal.replace("200887978", (maxApkBytes + 1).toString()), false)
+        }.isFailure)
     }
 
     @Test fun redirectsMustStayOnExactHttpsReleaseHosts() {

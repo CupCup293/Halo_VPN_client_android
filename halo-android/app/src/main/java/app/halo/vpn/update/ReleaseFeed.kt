@@ -4,7 +4,8 @@ import org.json.JSONObject
 import java.net.URI
 
 internal const val repository = "https://github.com/CupCup293/Halo_VPN_client_android"
-internal const val maxApkBytes = 150L * 1024 * 1024
+// Universal APKs carry three page-aligned native cores; the first preview is about 192 MiB.
+internal const val maxApkBytes = 300L * 1024 * 1024
 internal val versionPattern = Regex("[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}")
 internal val checksumPattern = Regex("[a-f0-9]{64}")
 
