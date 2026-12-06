@@ -1,0 +1,90 @@
+name: Published Android preview install checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-preview-smoke.yml'
+      - '.github/scripts/check-halo-preview-install.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: halo-published-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Phone — Android 10
+            system_image: system-images;android-29;google_apis;x86_64
+            api: 29
+            pages: 4096
+            flavor: Android
+          - label: Phone and TV APKs — Android 15 (16 KiB)
+            system_image: system-images;android-35;google_apis_ps16k;x86_64
+            api: 35
+            pages: 16384
+            flavor: both
+          - label: TV — Android TV 16
+            system_image: system-images;android-36;android-tv;x86_64
+            api: 36
+            pages: 0
+            flavor: TV
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the published Preview 1 APKs
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p halo-preview
+          cd halo-preview
+          base=https://github.com/CupCup293/Halo_VPN_client_android/releases/download/tv-v1.1.0-preview.1
+          if [[ "$FLAVOR" == Android || "$FLAVOR" == both ]]; then
+            curl --fail --retry 3 --location --proto '=https' --proto-redir '=https' \
+              "$base/Halo-VPN-Android-1.1.0.apk" --output phone.apk
+            echo 'd0d7e164c9a1ff890f4723b864f68d11d28cd52b18aad7800d890e658d9cd4e2  phone.apk' | sha256sum --check
+          fi
+          if [[ "$FLAVOR" == TV || "$FLAVOR" == both ]]; then
+            curl --fail --retry 3 --location --proto '=https' --proto-redir '=https' \
+              "$base/Halo-VPN-TV-1.1.0.apk" --output tv.apk
+            echo 'b69ab51b2b98aeb6c326142d5ff06a3b40d8af1876868f2510ca1d385b5a4718  tv.apk' | sha256sum --check
+          fi
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+      - name: Install Android emulator and SDK image
+        env:
+          SYSTEM_IMAGE: ${{ matrix.system_image }}
+        run: |
+          sudo chmod a+rw /dev/kvm
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/halo-avds"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          set +o pipefail
+          yes | "$tools/sdkmanager" --licenses > /dev/null
+          set -o pipefail
+          "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE"
+          printf 'no\n' | "$tools/avdmanager" create avd --force --name halo-preview --package "$SYSTEM_IMAGE"
+      - name: Check APK installation and launch
+        env:
+          ANDROID_SERIAL: emulator-5554
+          EXPECTED_API: ${{ matrix.api }}
+          EXPECTED_PAGES: ${{ matrix.pages }}
+          FLAVOR: ${{ matrix.flavor }}
+        run: bash .github/scripts/check-halo-preview-install.sh
+      - name: Print emulator diagnostics
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/halo-emulator.log" ]]; then tail -n 150 "$RUNNER_TEMP/halo-emulator.log"; fi
+          "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 logcat -d -t 200 || true
