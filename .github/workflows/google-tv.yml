@@ -298,10 +298,10 @@ jobs:
         run: sha256sum --check Halo-VPN-*.apk.sha256
       - name: Install Android emulator and SDK image
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          [[ -r /dev/kvm && -w /dev/kvm ]]
+          # Hosted runner only: set permissions on its existing transient device.
+          test -c /dev/kvm || { echo "::error::This runner has no /dev/kvm"; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          [[ -r /dev/kvm && -w /dev/kvm ]] || { echo "::error::KVM is not accessible"; exit 1; }
           export ANDROID_AVD_HOME="$RUNNER_TEMP/halo-avds"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_AVD_HOME"
