@@ -16,6 +16,11 @@ case "$flavor" in
   *) echo "Unexpected APK flavor: $flavor" >&2; exit 1 ;;
 esac
 "$tools/zipalign" -c -P 16 4 "$apk"
+"$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$work/manifest.txt"
+grep -Ei 'android:extractNativeLibs.*(0xffffffff|true)' "$work/manifest.txt" >/dev/null || {
+  echo "Compressed libraries require android:extractNativeLibs=true" >&2
+  exit 1
+}
 "$tools/aapt" dump badging "$apk" > "$work/badging.txt"
 grep -F "package: name='$package' versionCode='$version_code' versionName='$version'" "$work/badging.txt"
 grep -Fx "sdkVersion:'29'" "$work/badging.txt"
@@ -35,6 +40,10 @@ import sys
 import zipfile
 
 expected_abis = {"armeabi-v7a", "arm64-v8a", "x86_64"}
+size = os.path.getsize(sys.argv[1])
+if size > 90 * 1024 * 1024:
+    raise SystemExit(f"Universal APK exceeds 90 MiB: {size} bytes")
+print(f"Universal APK size: {size} bytes")
 with zipfile.ZipFile(sys.argv[1]) as apk:
     if apk.testzip():
         raise SystemExit("Corrupt APK ZIP")
@@ -44,8 +53,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         if not match:
             continue
         abi, name = match.groups()
-        if abi not in expected_abis or name in libraries[abi] or entry.compress_type != zipfile.ZIP_STORED:
-            raise SystemExit(f"Unexpected, duplicated or compressed library: {entry.filename}")
+        if abi not in expected_abis or name in libraries[abi] or entry.compress_type != zipfile.ZIP_DEFLATED:
+            raise SystemExit(f"Unexpected, duplicated or uncompressed library: {entry.filename}")
         libraries[abi].add(name)
         with open(os.path.join(sys.argv[2], f"{abi}_{name}"), "wb") as file:
             file.write(apk.read(entry))
