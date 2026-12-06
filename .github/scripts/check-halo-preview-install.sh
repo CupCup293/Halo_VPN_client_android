@@ -6,7 +6,16 @@ emulator="$ANDROID_HOME/emulator/emulator"
 "$emulator" -avd halo-preview -port 5554 -no-window -no-snapshot -no-boot-anim \
   -no-audio -no-snapshot-save -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/halo-emulator.log" 2>&1 &
 emu_pid=$!
-trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
+cleanup() {
+  local result=$?
+  if (( result != 0 )); then
+    # Capture logcat before shutting the emulator down; never wait forever for ADB.
+    timeout 15 "$adb" logcat -d -t 200 || true
+  fi
+  kill "$emu_pid" 2>/dev/null || true
+  return "$result"
+}
+trap cleanup EXIT
 
 timeout 240 "$adb" wait-for-device
 for _ in {1..120}; do
@@ -24,10 +33,18 @@ echo "Emulator ready: Android API $EXPECTED_API, page size $pages bytes"
 check_apk() {
   local name=$1 package=$2 launcher=$3 apk="$RUNNER_TEMP/halo-preview/$1.apk"
   echo "::group::Install and launch $name ($package)"
-  "$adb" install -g "$apk" | tr -d '\r' | grep -Fx Success
-  "$adb" shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
-    -c "$launcher" -p "$package" | grep -F "$package/app.halo.vpn.MainActivity"
-  "$adb" shell am start -W -n "$package/app.halo.vpn.MainActivity" | tr -d '\r' | grep -Fx 'Status: ok'
+  timeout 180 "$adb" install -g "$apk" | tr -d '\r' | grep -Fx Success
+  local resolved
+  resolved=$(timeout 30 "$adb" shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+    -c "$launcher" -p "$package" | tr -d '\r' | tail -n 1)
+  echo "Launcher resolved to: $resolved"
+  # PackageManager flattens same-package classes to pkg/.Class and other-package classes to full names.
+  case "$resolved" in
+    "$package/app.halo.vpn.MainActivity") ;;
+    "app.halo.vpn/.MainActivity") [[ "$package" == app.halo.vpn ]] || return 1 ;;
+    *) echo "::error::Launcher did not resolve to MainActivity for $package"; return 1 ;;
+  esac
+  timeout 75 "$adb" shell am start -W -n "$package/app.halo.vpn.MainActivity" | tr -d '\r' | grep -Fx 'Status: ok'
   for _ in {1..3}; do
     sleep 2
     "$adb" shell pidof "$package" | grep -Eq '[0-9]'

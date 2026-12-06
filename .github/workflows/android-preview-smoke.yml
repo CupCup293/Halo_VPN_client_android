@@ -87,4 +87,3 @@ jobs:
         if: failure()
         run: |
           if [[ -f "$RUNNER_TEMP/halo-emulator.log" ]]; then tail -n 150 "$RUNNER_TEMP/halo-emulator.log"; fi
-          "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 logcat -d -t 200 || true
