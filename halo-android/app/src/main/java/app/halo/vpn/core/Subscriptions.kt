@@ -3,11 +3,16 @@ package app.halo.vpn.core
 import android.content.Context
 import android.util.Base64
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 /** Сведения о подписке из заголовков ответа сервера подписки. */
 data class SubMeta(
@@ -40,6 +45,8 @@ data class SubMeta(
  */
 object Subscriptions {
     const val USER_AGENT = "clash.meta"
+    private const val MAX_RESPONSE = 16 * 1024 * 1024
+    private val slots = Array(16) { Any() }
 
     fun providerFile(ctx: Context, id: String) = File(Engine.home(ctx), "providers/$id.yaml")
 
@@ -48,24 +55,35 @@ object Subscriptions {
      * через VPN-сервер уже добавленной подписки (сайт подписки бывает заблокирован у провайдера) и через ядро по правилам.
      * Раньше вторая попытка была только через правила — а они отправляли сайт подписки напрямую, и снова неудача.
      */
-    fun fetch(ctx: Context, sub: Subscription): SubMeta {
+    fun fetch(ctx: Context, sub: Subscription): SubMeta = synchronized(slots[sub.id.hashCode() and (slots.size - 1)]) {
+        fetchLocked(ctx, sub)
+    }
+
+    private fun fetchLocked(ctx: Context, sub: Subscription): SubMeta {
         val ways = buildList {
             add("напрямую" to Proxy.NO_PROXY)
             add("напрямую, ещё раз" to Proxy.NO_PROXY)
             if (Engine.coreRunning && Store(ctx).subscriptions.any { it.id != sub.id }) {
                 add("через VPN" to Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", Engine.vpnPort)))
             }
-            if (Engine.coreRunning) add("через ядро" to Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", ConfigBuilder.MIXED_PORT)))
+            if (Engine.coreRunning) add("через ядро" to Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", Engine.mixedPort)))
         }
         var error: Exception? = null
         for ((how, proxy) in ways) {
             try {
                 return fetchAnyFormat(ctx, sub, proxy)
             } catch (e: Exception) {
-                HaloLog.w("подписка", "«${sub.title}» $how не загрузилась", e)
+                HaloLog.w("подписка", "$how: подписка не загрузилась")
                 // Ответ сервера («отказал в доступе», «не подписка») понятнее, чем таймаут, — его и покажем.
                 // Через VPN он может быть другим: часть сервисов не отдаёт подписку на российский IP.
-                if (error == null || (e is BadSubscription && error !is BadSubscription)) error = e
+                val safe = if (e is BadSubscription) e else IOException(
+                    when (e) {
+                        is java.net.SocketTimeoutException -> "сервер подписки не ответил вовремя"
+                        is javax.net.ssl.SSLException -> "не удалось установить защищённое соединение с сервером подписки"
+                        else -> "сервер подписки недоступен или файл не удалось сохранить"
+                    },
+                )
+                if (error == null || (safe is BadSubscription && error !is BadSubscription)) error = safe
             }
         }
         throw error ?: IllegalStateException("нет сети")
@@ -82,14 +100,11 @@ object Subscriptions {
         var refused: BadSubscription? = null
         for (ua in listOf(USER_AGENT, "v2rayN/7.4.2", "mihomo/1.19.32")) {
             // Часть сервисов отказывает «чужому» приложению (403 на clash.meta) — тогда пробуем другой User-Agent.
-            val meta = try {
-                fetchVia(ctx, sub, proxy, ua)
+            try {
+                return fetchVia(ctx, sub, proxy, ua)
             } catch (e: BadSubscription) {
                 refused = e
-                continue
             }
-            if (looksLikeSubscription(providerFile(ctx, sub.id).readText())) return meta
-            HaloLog.w("подписка", "«${sub.title}» с User-Agent $ua — нет серверов для ядра, пробую другой")
         }
         throw refused ?: BadSubscription("сервис прислал подписку в формате, который Halo не понимает")
     }
@@ -126,7 +141,8 @@ object Subscriptions {
         c.setRequestProperty("User-Agent", ua)
         try {
             val code = c.responseCode
-            if (code >= 400) HaloLog.w("подписка", "«${sub.title}» · UA $ua · HTTP $code")
+            if (code >= 400) HaloLog.w("подписка", "UA $ua · HTTP $code")
+            if (code == 408 || code == 429 || code >= 500) throw IOException("сервер подписки недоступен")
             if (code in 400..499) throw BadSubscription(
                 when (code) {
                     401, 403 -> "сервер подписки отказал в доступе ($code) — проверьте ссылку"
@@ -134,20 +150,43 @@ object Subscriptions {
                     else -> "сервер подписки ответил $code"
                 },
             )
-            if (code >= 500) throw IllegalStateException("сервер подписки ответил $code — попробуйте позже")
-            val body = c.inputStream.use { it.readBytes() }
+            if (code != HttpURLConnection.HTTP_OK) throw IOException("неполный ответ сервера подписки")
+            if (c.contentLengthLong > MAX_RESPONSE) throw BadSubscription("файл подписки слишком большой")
+            val body = c.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(32768)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (out.size() + n > MAX_RESPONSE) throw BadSubscription("файл подписки слишком большой")
+                    out.write(buffer, 0, n)
+                }
+                out.toByteArray()
+            }
+            if (c.contentEncoding.isNullOrEmpty() && c.contentLengthLong >= 0 && c.contentLengthLong != body.size.toLong()) {
+                throw IOException("загрузка подписки оборвалась")
+            }
             val inside = describe(String(body, Charsets.UTF_8))
             HaloLog.i(
                 "подписка",
-                "«${sub.title}» · UA $ua · ${if (proxy == Proxy.NO_PROXY) "напрямую" else "через ядро"} · HTTP $code · " +
-                    "${c.contentType ?: "без типа"} · ${body.size} байт · ${inside.format} · серверов ${inside.servers}" +
+                "UA $ua · ${if (proxy == Proxy.NO_PROXY) "напрямую" else "через ядро"} · HTTP $code · " +
+                    "${body.size} байт · ${inside.format} · серверов ${inside.servers}" +
                     (if (inside.byType.isNotEmpty()) " ${inside.byType}" else "") + (if (inside.other > 0) " · других строк ${inside.other}" else ""),
             )
-            if (body.isEmpty()) throw IllegalStateException("сервер подписки вернул пустой ответ")
+            if (inside.servers == 0) throw BadSubscription("сервис прислал подписку без поддерживаемых серверов")
+            val meta = parse(c)
             val file = providerFile(ctx, sub.id)
-            file.parentFile?.mkdirs()
-            file.writeBytes(body)
-            return parse(c)
+            val parent = checkNotNull(file.parentFile)
+            parent.mkdirs()
+            val temp = File.createTempFile(".provider-", ".tmp", parent)
+            try {
+                body.inputStream().use { replaceData(temp, it) }
+                Files.move(temp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                labelsCache = null
+            } finally {
+                temp.delete()
+            }
+            return meta
         } finally {
             c.disconnect()
         }
@@ -170,6 +209,7 @@ object Subscriptions {
         )
     }
 
+    @Volatile
     private var labelsCache: Triple<String, Long, Map<String, String>>? = null
 
     /**

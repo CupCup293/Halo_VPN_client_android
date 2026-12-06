@@ -490,7 +490,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         message.value = "Обновляю списки блокировок…"
         runCatching { GeoUpdater.update(getApplication()) }
             .onSuccess {
-                store.geoUpdatedAt = System.currentTimeMillis()
                 geoUpdatedAt.value = store.geoUpdatedAt
                 if (Engine.coreRunning) reapplyNow()
                 message.value = "Списки блокировок обновлены"

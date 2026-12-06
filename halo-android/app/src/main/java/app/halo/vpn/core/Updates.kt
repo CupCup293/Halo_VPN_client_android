@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -12,17 +13,24 @@ import androidx.work.WorkerParameters
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /** Фоновые обновления: подписки (раз в N часов) и списки блокировок (раз в 3 дня, только по Wi-Fi и не на низком заряде). */
 object Updates {
     private const val SUBS = "subs"
     private const val GEO = "geo"
+    private const val GEO_NOW = "geo-now"
 
     /**
      * [changed] — пользователь поменял интервал: пересоздаём расписание. Иначе (запуск приложения) оставляем как есть:
@@ -55,58 +63,72 @@ object Updates {
 
     /** «Обновить сейчас» из настроек — без ограничения по Wi-Fi. */
     fun updateGeoNow(ctx: Context) {
-        WorkManager.getInstance(ctx).enqueue(OneTimeWorkRequestBuilder<GeoWorker>().build())
+        val request = OneTimeWorkRequestBuilder<GeoWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(ctx).enqueueUniqueWork(GEO_NOW, ExistingWorkPolicy.KEEP, request)
     }
 }
 
 class SubWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val store = Store(applicationContext)
-        HaloLog.i("подписка", "фоновое обновление подписок")
+        val snapshot = store.subscriptions
+        val active = store.activeSubs.map { it.id }.toSet()
         var activeChanged = false
         var failed = 0
-        val active = store.activeSubs.map { it.id }.toSet()
-        for (s in store.subscriptions) {
-            runCatching { Subscriptions.fetch(applicationContext, s) }
-                .onSuccess {
-                    store.updateMeta(s.id, it)
-                    if (s.id in active) activeChanged = true
-                }
-                .onFailure {
-                    failed++
-                    HaloLog.w("подписка", "фоновое обновление «${s.title}» не удалось", it)
-                }
+        var retryable = 0
+        for (sub in snapshot) {
+            if (isStopped) return@withContext Result.failure()
+            try {
+                val meta = Subscriptions.fetch(applicationContext, sub)
+                store.updateMeta(sub.id, meta)
+                if (sub.id in active) activeChanged = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed++
+                if (e !is Subscriptions.BadSubscription) retryable++
+                // These exceptions can include a private subscription URL. Do not copy it to logs.
+                HaloLog.w("подписка", "фоновое обновление одной подписки не удалось")
+            }
         }
-        HaloLog.i("подписка", "фоновое обновление: готово, ошибок $failed из ${store.subscriptions.size}")
-        // Ядро работает (VPN включён) — подхватываем новый список серверов без разрыва туннеля.
+        HaloLog.i("подписка", "фоновое обновление: ошибок $failed из ${snapshot.size}")
         if (activeChanged && Engine.coreRunning) Engine.reapply(applicationContext)
-        // Все упали (нет сети, сервис недоступен) — попробуем ещё раз позже, не дожидаясь следующего периода.
-        return if (failed > 0 && failed == store.subscriptions.size && runAttemptCount < 3) Result.retry() else Result.success()
+        if (retryable > 0 && runAttemptCount < 2) Result.retry() else Result.success()
     }
 }
 
 class GeoWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    override suspend fun doWork(): Result {
-        val store = Store(applicationContext)
-        return try {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        try {
             GeoUpdater.update(applicationContext)
             HaloLog.i("гео", "списки блокировок обновлены из сети")
-            store.geoUpdatedAt = System.currentTimeMillis()
-            if (Engine.coreRunning) Engine.reapply(applicationContext)
+            if (!isStopped && Engine.coreRunning) {
+                Engine.reapply(applicationContext)?.let { HaloLog.w("гео", "ядро не перечитало списки; повторит при следующем запуске") }
+            }
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            HaloLog.w("гео", "списки блокировок не обновились", e)
+            HaloLog.w("гео", "списки блокировок не обновились; предыдущие файлы сохранены")
             if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
     }
 }
 
 /**
- * Свежие списки блокировок runetfreedom, урезанные на лету до нужных категорий (как tools/trim-geo.cjs):
- * качаем полный файл потоком, в память и на диск попадают только нужные записи — около 6 МБ вместо 90.
+ * Loads the checksummed pair from one upstream release, without a GitHub API token.
+ * The old pair and its timestamp remain intact if either download fails.
  */
 object GeoUpdater {
-    private const val BASE = "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/"
+    private const val RELEASES = "https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/"
+    private val hosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+    private val downloadLock = Any()
+    private val filesLock = Any()
+    private var lastCommitNanos: Long? = null
+
+    fun <T> whileFilesStable(block: () -> T): T = synchronized(filesLock, block)
 
     // Те же категории, что в tools/trim-geo.cjs. cn — ядро проверяет по ней, что база целая.
     private val KEEP = mapOf(
@@ -120,116 +142,124 @@ object GeoUpdater {
             )
             ),
     )
-    private val REQUIRED = mapOf("GeoIP.dat" to setOf("ru-blocked", "cn"), "GeoSite.dat" to setOf("ru-blocked", "ru-available-only-inside", "cn"))
-
-    fun update(ctx: Context) {
-        val home = Engine.home(ctx)
-        val ready = mutableListOf<Pair<File, File>>()
-        for ((name, src) in KEEP) {
-            val tmp = File(home, "$name.new")
-            val found = open(src.first).use { trim(it, tmp, src.second) }
-            val missing = REQUIRED.getValue(name) - found
-            if (missing.isNotEmpty()) {
-                tmp.delete()
-                throw IllegalStateException("в $name нет категорий: ${missing.joinToString()}")
+    fun update(ctx: Context) = synchronized(downloadLock) {
+        if (lastCommitNanos?.let { System.nanoTime() - it < TimeUnit.SECONDS.toNanos(30) } == true) return@synchronized
+        val files = GeoFiles(Engine.home(ctx))
+        val staged = files.staging()
+        try {
+            val tag = fetch(URL(RELEASES + "latest")) { _, responseUrl ->
+                val prefix = URL(RELEASES).path + "tag/"
+                val name = responseUrl.path.removePrefix(prefix)
+                if (responseUrl.host != "github.com" || !responseUrl.path.startsWith(prefix) ||
+                    !name.matches(Regex("[0-9A-Za-z._-]{1,80}")) || name in listOf(".", "..")) {
+                    throw IOException("Не удалось определить версию геобаз")
+                }
+                name
             }
-            ready += tmp to File(home, name)
-        }
-        // Заменяем только когда обе базы скачались целиком.
-        for ((tmp, dst) in ready) if (!tmp.renameTo(dst)) throw IllegalStateException("не удалось заменить ${dst.name}")
-    }
-
-    /** Напрямую; не вышло — через ядро (если оно запущено). */
-    private fun open(file: String): InputStream {
-        fun via(proxy: Proxy): InputStream {
-            val c = URL(BASE + file).openConnection(proxy) as HttpURLConnection
-            c.connectTimeout = 15000
-            c.readTimeout = 30000
-            c.instanceFollowRedirects = true
-            if (c.responseCode >= 400) throw IllegalStateException("GitHub ответил ${c.responseCode}")
-            return BufferedInputStream(c.inputStream, 1 shl 16)
-        }
-        return try {
-            via(Proxy.NO_PROXY)
-        } catch (e: Exception) {
-            if (!Engine.coreRunning) throw e
-            via(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", ConfigBuilder.MIXED_PORT)))
-        }
-    }
-
-    /** protobuf { repeated Entry entry = 1 { string code = 1; … } }: копируем целиком записи с нужным кодом. */
-    private fun trim(input: InputStream, out: File, keep: Set<String>): Set<String> {
-        val found = mutableSetOf<String>()
-        out.outputStream().buffered(1 shl 16).use { w ->
-            while (true) {
-                val tag = varint(input) ?: break
-                val len = varint(input) ?: break
-                val body = ByteArray(len.toInt())
-                readFully(input, body)
-                if (tag.toInt() shr 3 == 1) {
-                    val code = codeOf(body)
-                    if (code != null && code in keep) {
-                        w.write(encodeVarint(tag))
-                        w.write(encodeVarint(len))
-                        w.write(body)
-                        found += code
+            for ((localName, source) in KEEP) {
+                val (remoteName, required) = source
+                val url = URL("${RELEASES}download/$tag/$remoteName")
+                val expected = fetch(URL(url.toString() + ".sha256sum")) { connection, _ ->
+                    val checksum = connection.inputStream.use { input ->
+                        val bytes = ByteArrayOutputStream()
+                        repeat(257) {
+                            val b = input.read()
+                            if (b >= 0) bytes.write(b)
+                        }
+                        bytes.toString("US-ASCII")
                     }
+                    val match = Regex("^([0-9a-fA-F]{64})[ \t]+[*]?" + Regex.escape(remoteName) + "[\r\n]*$")
+                        .matchEntire(checksum)
+                    match?.groupValues?.get(1)?.lowercase() ?: throw IOException("Геобаза без контрольной суммы")
+                }
+                val file = File(staged, localName)
+                fetch(url) { connection, _ ->
+                    val hash = MessageDigest.getInstance("SHA-256")
+                    val found = DigestInputStream(BufferedInputStream(connection.inputStream, 64 * 1024), hash).use { input ->
+                        FileOutputStream(file).use { output ->
+                            val buffered = output.buffered(64 * 1024)
+                            GeoTrim.copy(input, buffered, required).also {
+                                buffered.flush()
+                                output.fd.sync()
+                            }
+                        }
+                    }
+                    val actual = hash.digest().joinToString("") { "%02x".format(it) }
+                    if (actual != expected) throw IOException("Контрольная сумма $localName не совпадает")
+                    if (!found.containsAll(required)) throw IOException("В $localName отсутствуют необходимые категории")
                 }
             }
+            synchronized(filesLock) {
+                files.install(staged)
+                Store(ctx).geoUpdatedAt = System.currentTimeMillis()
+                lastCommitNanos = System.nanoTime()
+            }
+        } finally {
+            staged.deleteRecursively()
         }
-        return found
     }
 
-    private fun codeOf(entry: ByteArray): String? {
-        var i = 0
-        fun next(): Long {
-            var x = 0L
-            var s = 0
-            while (true) {
-                val b = entry[i++].toInt() and 0xff
-                x = x or ((b and 0x7f).toLong() shl s)
-                if (b and 0x80 == 0) return x
-                s += 7
+    /** Invoked under Engine.apply's lock; never take that lock while holding filesLock. */
+    fun ensureInstalled(ctx: Context, store: Store, home: File) = synchronized(filesLock) {
+        val files = GeoFiles(home)
+        files.recover()
+        val version = ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode.toInt()
+        if (!files.usable() || (store.geoVersion != version && store.geoUpdatedAt == 0L)) {
+            val staged = files.staging()
+            try {
+                for (name in GeoFiles.names) {
+                    ctx.assets.open("geo/$name").use { replaceData(File(staged, name), it) }
+                }
+                files.install(staged)
+                store.geoUpdatedAt = 0L
+            } finally {
+                staged.deleteRecursively()
             }
         }
-        return runCatching {
-            if (next().toInt() shr 3 != 1) return null
-            val l = next().toInt()
-            String(entry, i, l, Charsets.UTF_8).lowercase()
-        }.getOrNull()
+        store.geoVersion = version
     }
 
-    private fun varint(input: InputStream): Long? {
-        var x = 0L
-        var s = 0
-        while (true) {
-            val b = input.read()
-            if (b < 0) return if (s == 0) null else throw IllegalStateException("файл оборвался")
-            x = x or ((b and 0x7f).toLong() shl s)
-            if (b and 0x80 == 0) return x
-            s += 7
+    /** Keep the existing app route first, then the running core's rules on connection failure. */
+    private fun <T> fetch(start: URL, use: (HttpURLConnection, URL) -> T): T {
+        try {
+            return follow(start, Proxy.NO_PROXY, use)
+        } catch (e: TemporaryGeoDownloadFailure) {
+            // HTTP errors, including rate limits, retain the previous list and let WorkManager back off.
+            throw e
+        } catch (e: IOException) {
+            if (!Engine.coreRunning || e !is java.net.SocketException && e !is java.net.SocketTimeoutException &&
+                e !is java.net.UnknownHostException) throw e
+            return follow(start, Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", Engine.mixedPort)), use)
         }
     }
 
-    private fun encodeVarint(v: Long): ByteArray {
-        val o = ByteArrayOutputStream()
-        var x = v
-        while (true) {
-            if (x and 0x7f.inv().toLong() == 0L) {
-                o.write(x.toInt())
-                return o.toByteArray()
+    private fun <T> follow(start: URL, proxy: Proxy, use: (HttpURLConnection, URL) -> T): T {
+        var url = start
+        repeat(5) {
+            if (url.protocol != "https" || url.host !in hosts || url.userInfo != null || url.port !in listOf(-1, 443)) {
+                throw IOException("Недоверенный адрес геобазы")
             }
-            o.write(((x and 0x7f) or 0x80).toInt())
-            x = x ushr 7
+            val connection = url.openConnection(proxy) as HttpURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                val status = connection.responseCode
+                when (status) {
+                    HttpURLConnection.HTTP_OK -> return use(connection, url)
+                    301, 302, 303, 307, 308 -> {
+                        val target = connection.getHeaderField("Location") ?: throw IOException("Нет адреса перенаправления")
+                        url = URL(url, target)
+                    }
+                    else -> throw TemporaryGeoDownloadFailure(status)
+                }
+            } finally {
+                connection.disconnect()
+            }
         }
+        throw IOException("Слишком много перенаправлений геобаз")
     }
 
-    private fun readFully(input: InputStream, buf: ByteArray) {
-        var off = 0
-        while (off < buf.size) {
-            val n = input.read(buf, off, buf.size - off)
-            if (n < 0) throw IllegalStateException("файл оборвался")
-            off += n
-        }
-    }
+    private class TemporaryGeoDownloadFailure(status: Int) : IOException("Сервер геобаз ответил HTTP $status")
 }

@@ -17,6 +17,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toArgb
 import app.halo.vpn.ui.DarkHalo
 import app.halo.vpn.ui.HaloRoot
@@ -25,11 +26,14 @@ import app.halo.vpn.ui.LightHalo
 import app.halo.vpn.ui.MainViewModel
 import app.halo.vpn.ui.HaloTvRoot
 import app.halo.vpn.ui.isDark
+import app.halo.vpn.ui.AppUpdateDialog
+import app.halo.vpn.update.AppUpdates
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
+    private val updateDialog = mutableStateOf(false)
 
     private val askVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) vm.connect() else vm.message.value = "Без разрешения Android не даст включить VPN"
@@ -70,6 +74,7 @@ class MainActivity : ComponentActivity() {
             HaloTheme(theme) {
                 if (television) HaloTvRoot(vm, onConnect = ::connect)
                 else HaloRoot(vm, onConnect = ::connect, onScanQr = ::scanQr)
+                if (updateDialog.value) AppUpdateDialog { updateDialog.value = false }
             }
         }
     }
@@ -81,6 +86,7 @@ class MainActivity : ComponentActivity() {
 
     /** halo://install-config?url=… — добавить подписку; из плитки или уведомления — сразу подключиться. */
     private fun handle(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_UPDATE, false) == true) updateDialog.value = true
         val data = intent?.data
         if (data?.scheme == "halo") data.getQueryParameter("url")?.let { vm.addSubscription(it) }
         if (intent?.getBooleanExtra(EXTRA_CONNECT, false) == true) connect()
@@ -99,6 +105,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         visible = true
         vm.onVisible()
+        AppUpdates.onOpen(this)
     }
 
     override fun onStop() {
@@ -108,6 +115,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_UPDATE = "app_update"
         const val EXTRA_CONNECT = "connect"
 
         @Volatile

@@ -28,6 +28,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
@@ -144,6 +145,25 @@ func javaString(env *C.JNIEnv, s string) C.jstring {
 	return C.halo_new(env, c)
 }
 
+// Mihomo keeps compiled GeoIP/GeoSite matchers across config reloads. Android's
+// GeoUpdater uses atomic replacement, so a change of file identity means the
+// next parse must not reuse matchers compiled from the old database.
+var geoSnapshot [2]os.FileInfo
+
+func refreshGeoMatchers(dir string) {
+	names := [...]string{"GeoIP.dat", "GeoSite.dat"}
+	clear := [...]func(){geodata.ClearGeoIPCache, geodata.ClearGeoSiteCache}
+	for i, name := range names {
+		old := geoSnapshot[i]
+		current, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || old == nil || !os.SameFile(old, current) ||
+			old.Size() != current.Size() || !old.ModTime().Equal(current.ModTime()) {
+			clear[i]()
+		}
+		geoSnapshot[i] = current
+	}
+}
+
 // Запускает ядро или применяет новый конфиг к работающему. Возвращает текст ошибки или пустую строку.
 //
 //export Java_app_halo_vpn_core_Core_nativeApply
@@ -158,6 +178,7 @@ func Java_app_halo_vpn_core_Core_nativeApply(env *C.JNIEnv, _ C.jclass, home C.j
 	buf := []byte(goString(env, config))
 	constant.SetHomeDir(dir)
 	constant.SetConfig(filepath.Join(dir, "config.yaml"))
+	refreshGeoMatchers(dir)
 	_ = os.WriteFile(filepath.Join(dir, "config.yaml"), buf, 0o600)
 	if err := hub.Parse(buf); err != nil {
 		return javaString(env, err.Error())
