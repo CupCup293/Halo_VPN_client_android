@@ -282,7 +282,6 @@ jobs:
       HALO_RELEASE_VERSION: ${{ needs.build.outputs.version }}
       SYSTEM_IMAGE: system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64
       PAGE_SIZE: ${{ matrix.pages }}
-      ANDROID_AVD_HOME: ${{ runner.temp }}/halo-avds
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -293,6 +292,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           [[ -r /dev/kvm && -w /dev/kvm ]]
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/halo-avds"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_AVD_HOME"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           set +o pipefail

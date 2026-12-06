@@ -104,10 +104,38 @@ object AppUpdates {
     }
 
     fun onOpen(ctx: Context) {
+        removeInstalledPackage(ctx)
         if (!ui.value.checking) publishUi(ctx, ui.value.status)
         if (!prefs(ctx).getBoolean("automatic", true) || !due(ctx)) return
         val work = OneTimeWorkRequestBuilder<AppUpdateWorker>().setConstraints(autoConstraints()).build()
         WorkManager.getInstance(ctx).enqueueUniqueWork(AUTO_NOW, ExistingWorkPolicy.KEEP, work)
+    }
+
+    /** The system has already replaced the app; the saved installer is no longer needed. */
+    private fun removeInstalledPackage(ctx: Context) {
+        val p = prefs(ctx)
+        val ready = p.getLong("ready_code", 0)
+        if (ready <= 0 || ready > installed(ctx).longVersionCode) return
+        if (!lock.tryLock()) return
+        try {
+            // Check again under the same lock used to publish a downloaded file.
+            if (p.getLong("ready_code", 0) != ready) return
+            val file = apk(ctx)
+            if (!file.exists() || file.delete()) {
+                p.edit().remove("ready_version").remove("ready_code")
+                    .remove("ready_digest").remove("ready_bytes").apply()
+            }
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    fun openReleasePage(ctx: Context) {
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$repository/releases/latest")))
+        } catch (_: Exception) {
+            publishUi(ctx, "На устройстве нет приложения для открытия GitHub.")
+        }
     }
 
     fun setAutomatic(ctx: Context, enabled: Boolean) {

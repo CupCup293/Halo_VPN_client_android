@@ -37,6 +37,7 @@ internal fun AppUpdateControls() {
             OutlinedButton(onClick = { scope.launch { AppUpdates.install(context) } }) { Text("Установить $version") }
         }
         if (current.status.isNotBlank()) Text(current.status)
+        TextButton(onClick = { AppUpdates.openReleasePage(context) }) { Text("Страница релиза на GitHub") }
     }
 }
 
