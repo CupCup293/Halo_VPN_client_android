@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 15302)
-Total output lines: 1139
-
 package app.halo.vpn.ui
 
 import android.content.ClipboardManager
@@ -488,7 +485,227 @@ fun ServersScreen(vm: MainViewModel, open: (String) -> Unit) {
                 )
             }
             if (search != null) Field(search!!, { search = it }, "Название или страна")
-            Row(Modifier.hor…3302 tokens truncated…}» исчезнет с телефона вместе со списком серверов.", color = c.muted, lines = 3) },
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Filter.entries.forEach { f -> Chip(f.title, f == filter) { filter = f } }
+            }
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp), contentPadding = PaddingValues(bottom = 76.dp)) {
+                if (list.servers.isEmpty()) {
+                    item {
+                        if (subs.isEmpty()) {
+                            T("Серверов пока нет — добавьте подписку во вкладке «Доступ».", color = c.muted, lines = 3)
+                        } else {
+                            ProblemCard(problem, onLogs = { open("logs") }, onCopy = { vm.copyLogs() }, onRetry = { vm.updateSubscriptions() })
+                        }
+                    }
+                } else if (filter == Filter.All && search.isNullOrBlank()) {
+                    item(key = "auto") {
+                        ServerRow(
+                            Modifier.animateItem(), null, ConfigBuilder.AUTO, list.autoNow?.let { "сейчас: ${Countries.clean(it)}" } ?: "по наименьшему пингу",
+                            list.servers.firstOrNull { it.name == list.autoNow }?.delay, list.selected == ConfigBuilder.AUTO, false,
+                            onClick = { vm.select(ConfigBuilder.AUTO) }, onLong = {},
+                        )
+                    }
+                }
+                if (filter == Filter.Favorites && shown.isEmpty()) {
+                    item { T("Удерживайте сервер, чтобы добавить его в избранные.", color = c.muted, lines = 3) }
+                }
+                items(shown, key = { it.name }) { s ->
+                    ServerRow(
+                        Modifier.animateItem(),
+                        s, Countries.clean(s.name), labels[s.name] ?: Countries.protocol(s.type), s.delay, list.selected == s.name, s.name in favorites,
+                        onClick = { vm.select(s.name) }, onLong = { vm.toggleFavorite(s.name) },
+                    )
+                }
+            }
+        }
+        // «⚡ Пинг» — плавающая кнопка справа внизу.
+        Row(
+            Modifier.align(Alignment.BottomEnd).padding(end = 19.dp, bottom = 22.dp)
+                .shadow(6.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(c.container)
+                .clickable(enabled = !testing) { vm.testAll() }.padding(horizontal = 19.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Icon(Icons.Filled.Bolt, null, Modifier.size(24.dp), tint = c.text)
+            T(if (testing) "Проверяю…" else "Пинг", weight = Bold)
+        }
+    }
+}
+
+/** Подписка есть, а серверов нет: показываем причину и как её передать. */
+@Composable
+private fun ProblemCard(problem: String?, onLogs: () -> Unit, onCopy: () -> Unit, onRetry: () -> Unit) {
+    val c = LocalHalo.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(Sz.radius)).background(c.card).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        T(if (problem == null) "Загружаю серверы…" else "Серверы не загрузились", size = Sz.body, weight = Bold)
+        if (problem != null) {
+            T(problem, color = c.warn, lines = 6)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Обновить", false, onRetry)
+                Chip("Журнал", false, onLogs)
+            }
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(c.accent).clickable(onClick = onCopy).padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center,
+            ) { T("Скопировать журнал", weight = Bold, color = c.onAccent) }
+            T("Отчёт без адресов подписок — его можно переслать разработчику.", color = c.muted, lines = 2)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ServerRow(modifier: Modifier, s: Server?, name: String, sub: String, delay: Int?, selected: Boolean, favorite: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+    val c = LocalHalo.current
+    val bg by animateColorAsState(if (selected) c.container else c.card, tween(300), label = "row")
+    Row(
+        modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(17.dp)).background(bg)
+            .combinedClickable(onClick = onClick, onLongClick = onLong).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (s == null) {
+            Box(Modifier.size(38.dp, 25.dp).clip(RoundedCornerShape(5.dp)).background(c.accent.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Bolt, null, Modifier.size(18.dp), tint = c.accent)
+            }
+        } else {
+            Flag(Countries.code(s.name))
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T(name, Modifier.weight(1f, fill = false), size = Sz.body, weight = Bold)
+                if (favorite) Icon(Icons.Filled.Star, "Избранный", Modifier.padding(start = 6.dp).size(16.dp), tint = c.warn)
+            }
+            T(sub, color = c.muted)
+        }
+        AnimatedContent(delay, transitionSpec = { (fadeIn(tween(200)) + slideInVertically { -it / 2 }) togetherWith fadeOut(tween(150)) }, label = "ping") { d ->
+            T(d?.toString() ?: "—", mono = true, color = pingColor(d, c))
+        }
+    }
+}
+
+// ---------- Доступ (mob-2, первый телефон) ----------
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AccessScreen(vm: MainViewModel, onScanQr: () -> Unit) {
+    val c = LocalHalo.current
+    val ctx = LocalContext.current
+    val subs by vm.subs.collectAsState()
+    val activeId by vm.activeSub.collectAsState()
+    val updating by vm.updating.collectAsState()
+    val adding by vm.adding.collectAsState()
+    var linkDialog by remember { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<Subscription?>(null) }
+    var toDelete by remember { mutableStateOf<Subscription?>(null) }
+    var toRename by remember { mutableStateOf<Subscription?>(null) }
+    val allOn by vm.allInOne.collectAsState()
+    val serverCount by vm.servers.collectAsState()
+    val isAll = allOn && activeId == app.halo.vpn.core.Store.ALL_ID && subs.size > 1
+    val active = subs.firstOrNull { it.id == activeId } ?: subs.firstOrNull()
+
+    Column(Modifier.fillMaxSize().then(ScreenPad), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            T("Мой доступ", size = Sz.title, weight = Bold)
+            adding?.let { url ->
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Sz.radius)).background(c.card).padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = c.accent, strokeWidth = 2.dp)
+                    Column(Modifier.weight(1f)) {
+                        T("Загружаю подписку…", size = Sz.body, weight = Semi)
+                        T((runCatching { Uri.parse(url).host }.getOrNull() ?: "") + " · до 30 с, если сайт подписки заблокирован", color = c.muted, lines = 2)
+                    }
+                }
+            }
+            if (isAll) {
+                AllCard(subs, serverCount.servers.size)
+                Pill(Modifier.fillMaxWidth(), if (updating) "Обновляю…" else "Обновить все", c.container, c.text) { vm.updateSubscriptions() }
+                subs.forEach { s -> SubRow(s, false, onClick = { vm.useSubscription(s.id) }, onLong = { menuFor = s }) }
+            } else if (active == null && adding == null) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.card).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    T("Подписок пока нет", size = Sz.big, weight = Bold)
+                    T("Добавьте ссылку от вашего VPN-сервиса или отсканируйте QR-код — кнопки внизу.", color = c.muted, lines = 3)
+                }
+            } else if (active != null) {
+                ActiveCard(active) { menuFor = active }
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Pill(Modifier.weight(1f), "Продлить", c.accent, c.onAccent) {
+                        val url = active.meta?.renewUrl
+                        if (url != null) ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        else vm.message.value = "Сервис не прислал ссылку на продление — откройте его сайт или бот"
+                    }
+                    Pill(Modifier.weight(1f), if (updating) "Обновляю…" else "Обновить", c.container, c.text) { vm.updateSubscriptions() }
+                }
+                subs.filter { it.id != active.id }.forEach { s -> SubRow(s, false, onClick = { vm.useSubscription(s.id) }, onLong = { menuFor = s }) }
+            }
+            // В самом низу — «Все VPN в одном» (включается в «Ещё → Подписки»).
+            if (allOn && subs.size > 1 && !isAll) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(Sz.radius)).background(c.card)
+                        .border(1.dp, c.accent.copy(alpha = 0.5f), RoundedCornerShape(Sz.radius))
+                        .clickable { vm.useSubscription(app.halo.vpn.core.Store.ALL_ID) }.padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Radio(false)
+                    Column(Modifier.weight(1f)) {
+                        T("Все VPN в одном", size = Sz.body, weight = Bold)
+                        T("Серверы всех ${subs.size} подписок вместе", color = c.muted)
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            DashedButton(Modifier.weight(1f), Icons.Outlined.Link, "Ссылка") { linkDialog = true }
+            DashedButton(Modifier.weight(1f), Icons.Outlined.QrCodeScanner, "QR-код", onScanQr)
+        }
+    }
+
+    if (linkDialog) LinkDialog(onDismiss = { linkDialog = false }) {
+        linkDialog = false
+        vm.addSubscription(it)
+    }
+    menuFor?.let { s ->
+        AlertDialog(
+            onDismissRequest = { menuFor = null },
+            containerColor = c.card,
+            title = { T(s.title, size = Sz.big, weight = Bold) },
+            text = { T("Удерживайте подписку, чтобы открыть это меню.", color = c.muted, lines = 2) },
+            confirmButton = {
+                Row {
+                    TextButton({ toRename = s; menuFor = null }) { T("Переименовать", weight = Bold, color = c.accent) }
+                    TextButton({ toDelete = s; menuFor = null }) { T("Удалить", weight = Bold, color = c.warn) }
+                }
+            },
+            dismissButton = { TextButton({ menuFor = null }) { T("Отмена", color = c.muted) } },
+        )
+    }
+    toRename?.let { s ->
+        var name by remember(s.id) { mutableStateOf(s.title) }
+        AlertDialog(
+            onDismissRequest = { toRename = null },
+            containerColor = c.card,
+            title = { T("Название подписки", size = Sz.big, weight = Bold) },
+            text = { Field(name, { name = it }, "Например, «Основная»") },
+            confirmButton = { TextButton({ vm.renameSubscription(s.id, name); toRename = null }) { T("Сохранить", weight = Bold, color = c.accent) } },
+            dismissButton = { TextButton({ toRename = null }) { T("Отмена", color = c.muted) } },
+        )
+    }
+    toDelete?.let { s ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            containerColor = c.card,
+            title = { T("Удалить подписку?", size = Sz.big, weight = Bold) },
+            text = { T("«${s.title}» исчезнет с телефона вместе со списком серверов.", color = c.muted, lines = 3) },
             confirmButton = { TextButton({ vm.removeSubscription(s.id); toDelete = null }) { T("Удалить", weight = Bold, color = c.warn) } },
             dismissButton = { TextButton({ toDelete = null }) { T("Отмена", color = c.accent) } },
         )
