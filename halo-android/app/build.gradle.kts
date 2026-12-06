@@ -49,7 +49,9 @@ android {
     // Ð“ÐµÐ¾-Ð±Ð°Ð·Ñ‹ Ð½Ðµ ÑÐ¶Ð¸Ð¼Ð°ÐµÐ¼: ÐºÐ¾Ð¿Ð¸Ñ€ÑƒÑŽÑ‚ÑÑ Ð½Ð° Ð´Ð¸ÑÐº ÐºÐ°Ðº ÐµÑÑ‚ÑŒ.
     androidResources { noCompress += "dat" }
     // Modern AGP stores native libraries uncompressed and aligns each to 16 KiB.
-    packaging { jniLibs { useLegacyPackaging = false } }
+    // Compress native libraries for smaller universal downloads. Android extracts the
+    // libraries, which still need 16 KiB ELF load segments on 16 KiB devices.
+    packaging { jniLibs { useLegacyPackaging = true } }
 }
 
 dependencies {
