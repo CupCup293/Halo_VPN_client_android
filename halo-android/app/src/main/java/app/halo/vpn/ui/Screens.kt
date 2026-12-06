@@ -964,6 +964,7 @@ fun SettingsScreen(vm: MainViewModel, open: (String) -> Unit) {
         }
 
         SectionLabel("Обновления")
+        Group { AppUpdateControls() }
         Group {
             GroupRow(last = false, onClick = { vm.setAutoConnect(!autoConnect) }) {
                 Column(Modifier.weight(1f)) {

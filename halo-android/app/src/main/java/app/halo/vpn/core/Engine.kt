@@ -65,7 +65,6 @@ object Engine {
         if (!Core.available) return "Ядро не собрано: в APK нет libhalo.so (см. README)"
         val store = Store(ctx)
         val home = home(ctx)
-        installGeo(ctx, store, home)
         // Порты выбираем при запуске ядра; у работающего ядра они уже его собственные.
         if (!coreRunning) {
             controllerPort = freePort(9097)
@@ -74,7 +73,14 @@ object Engine {
         }
         val t0 = System.currentTimeMillis()
         val wasRunning = coreRunning
-        val err = Core.nativeApply(home.path, ConfigBuilder.build(store, tunFd))
+        val err = try {
+            GeoUpdater.whileFilesStable {
+                GeoUpdater.ensureInstalled(ctx, store, home)
+                Core.nativeApply(home.path, ConfigBuilder.build(store, tunFd))
+            }
+        } catch (_: java.io.IOException) {
+            return "Не удалось восстановить геобазы с устройства".also { lastError = it }
+        }
         val what = (if (wasRunning) "новые настройки" else "запуск ядра") + (if (tunFd != null) " с туннелем" else " без туннеля")
         if (err.isEmpty()) {
             coreRunning = true
@@ -107,22 +113,4 @@ object Engine {
         }
     }
 
-    /**
-     * Урезанные гео-базы из APK (tools/trim-geo.cjs): при первом запуске, после обновления приложения
-     * и если файла нет (ядро удаляет базу, которую считает битой). Базы, скачанные в фоне (GeoUpdater), не трогаем.
-     */
-    private fun installGeo(ctx: Context, store: Store, home: File) {
-        val version = ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode.toInt()
-        val appUpdated = store.geoVersion != version
-        for (name in listOf("GeoIP.dat", "GeoSite.dat")) {
-            val file = File(home, name)
-            if (file.length() > 0 && !appUpdated) continue
-            ctx.assets.open("geo/$name").use { input -> file.outputStream().use { input.copyTo(it) } }
-        }
-        if (appUpdated) {
-            HaloLog.i("гео", "списки блокировок из приложения (версия $version)")
-            store.geoVersion = version
-            store.geoUpdatedAt = 0
-        }
-    }
 }

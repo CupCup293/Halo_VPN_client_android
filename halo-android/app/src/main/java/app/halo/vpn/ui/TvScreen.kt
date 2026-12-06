@@ -189,6 +189,7 @@ fun HaloTvRoot(vm: MainViewModel, onConnect: () -> Unit) {
                         }
                     }
                     TvPage.Settings -> {
+                        item { AppUpdateControls() }
                         item { Text("Маршрутизация", style = MaterialTheme.typography.titleLarge) }
                         items(Mode.entries, key = { it.id }) { item ->
                             TvButton(item.title, selected = mode == item) { vm.setMode(item) }
