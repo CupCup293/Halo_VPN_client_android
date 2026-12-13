@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.Snackbar
@@ -100,6 +101,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -137,6 +139,8 @@ fun HaloRoot(vm: MainViewModel, onConnect: () -> Unit, onScanQr: () -> Unit) {
         tab = Tab.More
         page = it
     }
+    var controls by rememberSaveable { mutableStateOf(false) }
+    if (controls) QuickControlsSheet { controls = false }
     val snack = remember { SnackbarHostState() }
     val msg by vm.message.collectAsState()
     val vpn by vm.vpn.collectAsState()
@@ -169,10 +173,10 @@ fun HaloRoot(vm: MainViewModel, onConnect: () -> Unit, onScanQr: () -> Unit) {
                         "checks" -> ChecksScreen(vm, back)
                         "conns" -> ConnectionsScreen(vm, back)
                         "logs" -> LogsScreen(vm, back)
-                        Tab.Home -> HomeScreen(vm, onConnect, go = { tab = it }, open = open)
+                        Tab.Home -> HomeScreen(vm, onConnect, go = { tab = it }, open = open, showControls = { controls = true })
                         Tab.Servers -> ServersScreen(vm, open)
                         Tab.Access -> AccessScreen(vm, onScanQr)
-                        else -> SettingsScreen(vm, open)
+                        else -> SettingsScreen(vm, open, showControls = { controls = true })
                     }
                 }
             }
@@ -214,7 +218,7 @@ private fun BottomNav(tab: Tab, onSelect: (Tab) -> Unit) {
 // ---------- Главная (mob-1, первый телефон) ----------
 
 @Composable
-fun HomeScreen(vm: MainViewModel, onConnect: () -> Unit, go: (Tab) -> Unit, open: (String) -> Unit) {
+fun HomeScreen(vm: MainViewModel, onConnect: () -> Unit, go: (Tab) -> Unit, open: (String) -> Unit, showControls: () -> Unit) {
     val c = LocalHalo.current
     val vpn by vm.vpn.collectAsState()
     val mode by vm.mode.collectAsState()
@@ -235,7 +239,18 @@ fun HomeScreen(vm: MainViewModel, onConnect: () -> Unit, go: (Tab) -> Unit, open
     val current = list.current
     val currentServer = list.servers.firstOrNull { it.name == current }
 
-    Column(Modifier.fillMaxSize().then(ScreenPad), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            val threshold = 56.dp.toPx()
+            var distance = 0f
+            detectVerticalDragGestures(
+                onDragStart = { distance = 0f },
+                onVerticalDrag = { _, dy -> distance -= dy },
+                onDragEnd = { if (distance >= threshold) showControls() },
+            )
+        }.then(ScreenPad),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T("Halo", Modifier.weight(1f), size = Sz.title, weight = Bold)
             Icon(
@@ -313,7 +328,11 @@ fun HomeScreen(vm: MainViewModel, onConnect: () -> Unit, go: (Tab) -> Unit, open
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            T("Быстрый выбор", weight = Bold, color = c.muted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("Быстрый выбор", Modifier.weight(1f), weight = Bold, color = c.muted)
+                T("↑ Виджет и плитка", Modifier.clickable(onClick = showControls).padding(vertical = 4.dp),
+                    weight = Semi, color = c.accent)
+            }
             if (quick.isEmpty()) {
                 T(if (subs.isEmpty()) "Появится после добавления подписки" else "Нажмите «Пинг» на вкладке «Серверы»", color = c.muted)
             } else {
@@ -863,7 +882,7 @@ private fun Field(value: String, onChange: (String) -> Unit, placeholder: String
 // ---------- Настройки (mob-2, второй телефон) ----------
 
 @Composable
-fun SettingsScreen(vm: MainViewModel, open: (String) -> Unit) {
+fun SettingsScreen(vm: MainViewModel, open: (String) -> Unit, showControls: () -> Unit) {
     val c = LocalHalo.current
     val ctx = LocalContext.current
     val mode by vm.mode.collectAsState()
@@ -905,6 +924,7 @@ fun SettingsScreen(vm: MainViewModel, open: (String) -> Unit) {
 
         SectionLabel("Подключение")
         Group {
+            NavRow("Виджет и плитка", "Управление VPN одним нажатием", last = false, onClick = showControls)
             GroupRow(last = false, padV = 9.dp, onClick = {
                 ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
                 vm.message.value = "Нажмите ⚙ у Halo VPN и включите «Блокировать соединения без VPN»"

@@ -19,6 +19,7 @@ android {
         versionCode = providers.gradleProperty(if (tvApk) "haloTvVersionCode" else "haloAndroidVersionCode").get().toInt()
         val releaseVersion = providers.gradleProperty("haloReleaseVersion").get()
         versionName = if (tvApk) "$releaseVersion-tv" else releaseVersion
+        manifestPlaceholders["haloPhoneControls"] = (!tvApk).toString()
         manifestPlaceholders["haloAppLabel"] = if (tvApk) "Halo VPN TV" else "Halo VPN"
         if (!splitApks) ndk.abiFilters += setOf("armeabi-v7a", "arm64-v8a", "x86_64")
     }
