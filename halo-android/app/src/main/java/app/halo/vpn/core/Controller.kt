@@ -214,21 +214,8 @@ class Controller(private val secret: String) {
     }
 
     /** Открывается ли сайт — через ядро, по тем же правилам, что у остальных приложений. Время ответа или null. */
-    fun checkSite(url: String): Int? {
-        val t0 = System.nanoTime()
-        return try {
-            val c = URL(url).openConnection(coreProxy) as HttpURLConnection
-            c.connectTimeout = 8000
-            c.readTimeout = 8000
-            c.instanceFollowRedirects = false
-            c.requestMethod = "HEAD"
-            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) HaloVPN")
-            c.responseCode
-            c.disconnect()
-            ((System.nanoTime() - t0) / 1_000_000).toInt()
-        } catch (_: Exception) {
-            null
-        }
+    fun checkSite(url: String): Int? = probeSite {
+        URL(url).openConnection(coreProxy) as HttpURLConnection
     }
 
     /** Тест скорости загрузки через ядро: до 10 секунд или 50 МБ. Мегабиты в секунду. */
