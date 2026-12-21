@@ -38,6 +38,10 @@ class MainActivity : ComponentActivity() {
     private val askVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) vm.connect() else vm.message.value = "Без разрешения Android не даст включить VPN"
     }
+    private val askQuickVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == RESULT_OK) HaloVpnService.start(this, HaloVpnService.ACTION_CONNECT_AUTO)
+        else vm.message.value = "Без разрешения Android не даст включить VPN"
+    }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     /** QR-код подписки: ссылка https://… или halo://install-config?url=… */
@@ -58,9 +62,13 @@ class MainActivity : ComponentActivity() {
         if (!television && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        handle(intent)
-        // «Подключаться при запуске» — только при открытии приложения, не при повороте экрана.
-        if (savedInstanceState == null && app.halo.vpn.core.Store(this).autoConnect && vm.vpn.value is app.halo.vpn.core.VpnState.Off) connect()
+        if (savedInstanceState == null) {
+            handle(intent)
+            // Не дублируем запрос VPN при открытии из виджета или уведомления.
+            if (intent?.getBooleanExtra(EXTRA_CONNECT, false) != true &&
+                app.halo.vpn.core.Store(this).autoConnect && vm.vpn.value is app.halo.vpn.core.VpnState.Off
+            ) connect()
+        }
         setContent {
             val theme by vm.theme.collectAsState()
             val dark = isDark(theme)
@@ -89,12 +97,24 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_UPDATE, false) == true) updateDialog.value = true
         val data = intent?.data
         if (data?.scheme == "halo") data.getQueryParameter("url")?.let { vm.addSubscription(it) }
-        if (intent?.getBooleanExtra(EXTRA_CONNECT, false) == true) connect()
+        if (intent?.getBooleanExtra(EXTRA_CONNECT, false) == true) {
+            requestVpn(auto = intent.getBooleanExtra(EXTRA_AUTO, false))
+        }
     }
 
-    private fun connect() {
+    private fun connect() = requestVpn(auto = false)
+
+    private fun requestVpn(auto: Boolean) {
+        if (vm.subs.value.isEmpty()) {
+            vm.message.value = "Сначала добавьте подписку во вкладке «Доступ»"
+            return
+        }
         val ask = VpnService.prepare(this)
-        if (ask != null) askVpn.launch(ask) else vm.connect()
+        when {
+            ask != null -> (if (auto) askQuickVpn else askVpn).launch(ask)
+            auto -> HaloVpnService.start(this, HaloVpnService.ACTION_CONNECT_AUTO)
+            else -> vm.connect()
+        }
     }
 
     private fun scanQr() {
@@ -117,6 +137,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_UPDATE = "app_update"
         const val EXTRA_CONNECT = "connect"
+        const val EXTRA_AUTO = "connect_auto"
 
         @Volatile
         var visible = false

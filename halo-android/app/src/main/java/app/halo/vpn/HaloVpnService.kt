@@ -96,7 +96,7 @@ class HaloVpnService : VpnService() {
     @Synchronized
     private fun connect(auto: Boolean = false) {
         Engine.setState(VpnState.Connecting)
-        refreshTile()
+        refreshControls()
         val store = Store(this)
         if (store.activeSubs.isEmpty()) {
             fail("Нет подписки. Добавьте её во вкладке «Доступ».")
@@ -132,9 +132,9 @@ class HaloVpnService : VpnService() {
         HaloLog.i("vpn", "подключено · постоянный VPN: ${Build.VERSION.SDK_INT >= 29 && isAlwaysOn} · Kill Switch: ${Store(this).lockdown}")
         val since = (Engine.state.value as? VpnState.On)?.since ?: System.currentTimeMillis()
         Engine.setState(VpnState.On(since))
-        // С плитки в шторке — всегда «Авто · лучший».
+        // С плитки и виджета — всегда «Авто · лучший».
         if (auto) runCatching { Controller(Store(this).secret).select(ConfigBuilder.AUTO) }.onSuccess { HaloLog.i("vpn", "плитка: выбран «${ConfigBuilder.AUTO}»") }
-        refreshTile()
+        refreshControls()
         startStats()
         startWatchdog()
         // Ядро перезапустилось с туннелем — замеры пинга сброшены, проверяем серверы заново и выбираем основной.
@@ -216,7 +216,7 @@ class HaloVpnService : VpnService() {
                     country = name?.let { Countries.code(it) }
                     if (Engine.currentServer != name) {
                         Engine.currentServer = name
-                        refreshTile()
+                        refreshControls()
                     }
                 }
                 val text = "↓ ${speed(down)} · ↑ ${speed(up)}"
@@ -284,7 +284,7 @@ class HaloVpnService : VpnService() {
         if (auto) runCatching { api.fixAuto(best.first) }.onFailure { api.select(best.first) } else api.select(best.first)
         HaloLog.w("авто", "«${Countries.clean(cur)}» не отвечает — переключился на «${Countries.clean(best.first)}» (${best.second} мс)")
         Engine.currentServer = best.first
-        refreshTile()
+        refreshControls()
         startStats()
     }
 
@@ -317,7 +317,7 @@ class HaloVpnService : VpnService() {
         // Ядро остаётся без туннеля, пока открыт интерфейс; иначе останавливаем совсем.
         if (MainActivity.visible) Engine.apply(this, null) else Engine.stop()
         Engine.setState(VpnState.Off)
-        refreshTile()
+        refreshControls()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -331,7 +331,7 @@ class HaloVpnService : VpnService() {
         Store(this).wantOn = false
         if (MainActivity.visible) Engine.apply(this, null) else Engine.stop()
         Engine.setState(VpnState.Failed(message))
-        refreshTile()
+        refreshControls()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -349,8 +349,11 @@ class HaloVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun refreshTile() {
-        TileService.requestListeningState(this, ComponentName(this, HaloTile::class.java))
+    private fun refreshControls() {
+        runCatching { TileService.requestListeningState(this, ComponentName(this, HaloTile::class.java)) }
+            .onFailure { HaloLog.wOnce("плитка", "не удалось обновить", it) }
+        runCatching { HaloWidget.refresh(this) }
+            .onFailure { HaloLog.wOnce("виджет", "не удалось обновить", it) }
     }
 
     private fun startForegroundCompat(n: Notification) {

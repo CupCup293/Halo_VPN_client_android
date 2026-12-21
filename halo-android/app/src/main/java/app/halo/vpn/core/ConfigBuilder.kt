@@ -1,5 +1,7 @@
 package app.halo.vpn.core
 
+import java.net.IDN
+
 /** Категория обхода блокировок — как CATEGORIES в версии для Windows (electron/config.cjs). */
 data class Category(val id: String, val title: String, val matchers: List<String>)
 
@@ -66,6 +68,8 @@ object ConfigBuilder {
     )
     val DEFAULT_CATEGORIES = CATEGORIES.map { it.id }.toSet() - "torrents"
 
+    private val RU_SUFFIXES = listOf("ru", "su", "xn--p1ai")
+    private const val DIRECT_DNS = "https://77.88.8.8/dns-query"
     private val RU_SERVICES = listOf("2ip.io", "2ip.me", "gosuslugi.ru", "sberbank.com", "tbank-online.com", "vk.company", "ozone.ru", "wb.ru")
     private val LOCAL_NETS = listOf(
         "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/4", "255.255.255.255/32",
@@ -91,49 +95,98 @@ object ConfigBuilder {
     private fun withAction(matcher: String, action: String): String =
         if (matcher.endsWith(",no-resolve")) "${matcher.removeSuffix(",no-resolve")},$action,no-resolve" else "$matcher,$action"
 
-    /** Правила в порядке приоритета (первое совпадение выигрывает) — как buildRules в версии для Windows. */
-    fun rules(store: Store): List<String> {
+    internal data class Routing(val rules: List<String>, val dnsPolicy: Map<String, String>)
+
+    /** Первое совпадение выигрывает. Строим правила и DNS из одного набора настроек. */
+    internal fun routing(
+        mode: Mode,
+        categories: Set<String>,
+        sites: List<UserSite>,
+        blockedApps: Set<String>,
+        adblock: Boolean,
+        leak: Boolean,
+        doh: Doh,
+    ): Routing {
         val r = mutableListOf<String>()
+        val dns = linkedMapOf<String, String>()
+        val vpnDns = "${doh.url}#$VPN"
+
+        // Как в desktop vpnMatchRules: mihomo пропускает VPN без UDP. Следующее правило
+        // не даёт такому запросу провалиться в DIRECT, в том числе для доменов .ru.
+        fun viaVpn(matcher: String) {
+            r += withAction(matcher, VPN)
+            r += "AND,((NETWORK,UDP),($matcher)),REJECT"
+        }
+
+        fun domesticServices() {
+            r += "GEOSITE,ru-available-only-inside,DIRECT"
+            RU_SERVICES.forEach { r += "DOMAIN-SUFFIX,$it,DIRECT" }
+        }
+
         // Адреса самого туннеля: DNS на :53 ядро перехватывает раньше правил, а остальное (DoT на :853 от «Частного DNS»)
         // отклоняем сразу — иначе Android секунды ждёт ответа, прежде чем перейти на обычный DNS.
         r += "IP-CIDR,172.19.0.0/30,REJECT,no-resolve"
         // Приложения, которым запрещена сеть, — раньше всего остального: им нельзя ни через VPN, ни напрямую.
-        store.blockedApps.sorted().forEach { r += "PROCESS-NAME,$it,REJECT" }
+        blockedApps.sorted().forEach { r += "PROCESS-NAME,$it,REJECT" }
         LOCAL_NETS.forEach { r += "IP-CIDR,$it,DIRECT,no-resolve" }
         LOCAL_NETS6.forEach { r += "IP-CIDR6,$it,DIRECT,no-resolve" }
         r += "DOMAIN-SUFFIX,local,DIRECT"
         // Защита от утечки IP через WebRTC: STUN-запросы браузера — только через VPN.
-        if (store.leakProtection && store.mode != Mode.Global) r += "AND,((NETWORK,UDP),(DST-PORT,$STUN_PORTS)),$VPN"
+        if (leak && mode != Mode.Global) {
+            val stun = "AND,((NETWORK,UDP),(DST-PORT,$STUN_PORTS))"
+            r += "$stun,$VPN"
+            r += "$stun,REJECT"
+        }
         r += "DOMAIN,$IP_CHECK_DIRECT,DIRECT"
-        r += "DOMAIN,$IP_CHECK_VPN,$VPN"
-        // Свои сайты — важнее режима и категорий.
-        for (s in store.sites) {
-            r += "DOMAIN-SUFFIX,${s.domain}," + when (s.action) {
-                SiteAction.Vpn -> VPN
-                SiteAction.Direct -> "DIRECT"
-                SiteAction.Block -> "REJECT"
+        viaVpn("DOMAIN,$IP_CHECK_VPN")
+        // Свои сайты важнее режима и категорий. Для .рф браузеры передают punycode.
+        for (site in sites) {
+            val domain = runCatching { IDN.toASCII(site.domain) }.getOrDefault(site.domain)
+            val matcher = "DOMAIN-SUFFIX,$domain"
+            when (site.action) {
+                SiteAction.Vpn -> {
+                    viaVpn(matcher)
+                    dns["+.$domain"] = vpnDns
+                }
+                SiteAction.Direct -> r += "$matcher,DIRECT"
+                SiteAction.Block -> r += "$matcher,REJECT"
             }
         }
-        if (store.adblock) r += "GEOSITE,category-ads-all,REJECT"
-        val ru = { RU_SERVICES.forEach { r += "DOMAIN-SUFFIX,$it,DIRECT" } }
-        when (store.mode) {
+        if (adblock) r += "GEOSITE,category-ads-all,REJECT"
+        val enabled = CATEGORIES.filter { it.id in categories }
+        when (mode) {
             Mode.Blocked -> {
-                r += "GEOSITE,ru-available-only-inside,DIRECT"
-                ru()
-                val on = store.categories
-                CATEGORIES.filter { it.id in on }.forEach { c -> c.matchers.forEach { r += withAction(it, VPN) } }
+                domesticServices()
+                enabled.forEach { it.matchers.forEach(::viaVpn) }
                 r += "MATCH,DIRECT"
             }
             Mode.ExceptRu -> {
-                r += "GEOSITE,ru-blocked,$VPN"
-                r += "GEOSITE,ru-available-only-inside,DIRECT"
-                ru()
-                r += listOf("GEOSITE,category-ru,DIRECT", "DOMAIN-SUFFIX,ru,DIRECT", "DOMAIN-SUFFIX,su,DIRECT", "DOMAIN-SUFFIX,xn--p1ai,DIRECT", "GEOIP,RU,DIRECT")
-                r += "MATCH,$VPN"
+                viaVpn("GEOSITE,ru-blocked")
+                domesticServices()
+                r += "GEOSITE,category-ru,DIRECT"
+                RU_SUFFIXES.forEach { r += "DOMAIN-SUFFIX,$it,DIRECT" }
+                r += "GEOIP,RU,DIRECT"
             }
-            Mode.Global -> r += "MATCH,$VPN"
+            Mode.Global -> Unit
         }
-        return r
+        if (mode != Mode.Blocked) r += listOf("NETWORK,UDP,$VPN", "NETWORK,UDP,REJECT", "MATCH,$VPN")
+
+        // «Кроме РФ» всегда защищает реестр, даже если его отключили в «Обходе блокировок».
+        // Политики GeoSite проверяются до общих суффиксов российских доменов.
+        val protected = buildSet {
+            if (mode != Mode.Blocked) add("ru-blocked")
+            for (category in enabled) for (matcher in category.matchers) {
+                if (matcher.startsWith("GEOSITE,")) add(matcher.substringAfter(','))
+            }
+        }
+        if (protected.isNotEmpty()) dns["geosite:" + protected.joinToString(",")] = vpnDns
+        if (leak && mode != Mode.Global) {
+            dns["geosite:category-ru,ru-available-only-inside"] = DIRECT_DNS
+            if (mode == Mode.ExceptRu) {
+                for (suffix in RU_SERVICES + RU_SUFFIXES) dns.putIfAbsent("+.$suffix", DIRECT_DNS)
+            }
+        }
+        return Routing(r, dns)
     }
 
     /** [tunFd] — дескриптор от VpnService; null — ядро без туннеля (чтобы загрузить серверы и замерить пинг). */
@@ -150,11 +203,11 @@ object ConfigBuilder {
         }
         // Экономия заряда: реже проверяем пинг и реже шлём keep-alive — радиомодуль телефона дольше спит.
         val saver = store.batterySaver
-        val on = store.categories
-        val blockedSites = (if ("rkn" in on) listOf("ru-blocked") else emptyList()) +
-            CATEGORIES.filter { it.id != "rkn" && it.id in on }.flatMap { c -> c.matchers.filter { it.startsWith("GEOSITE,") }.map { it.removePrefix("GEOSITE,") } }
-        // Приложение определяем только когда есть правила по приложениям: каждое определение — запрос к Android.
-        val findProcess = if (store.blockedApps.isEmpty()) "off" else "strict"
+        val blockedApps = store.blockedApps
+        val doh = store.doh
+        val plan = routing(store.mode, store.categories, store.sites, blockedApps, store.adblock, leak, doh)
+        // Приложение определяем только когда есть правила по приложениям.
+        val findProcess = if (blockedApps.isEmpty()) "off" else "strict"
         val y = StringBuilder()
         y.appendLine(
             """
@@ -189,17 +242,13 @@ object ConfigBuilder {
               fake-ip-range: "198.18.0.1/16"
               fake-ip-filter: ["*.lan", "*.local", "+.msftconnecttest.com", "+.msftncsi.com", "+.connectivitycheck.gstatic.com"]
               default-nameserver: ["77.88.8.8", "8.8.8.8"]
-              nameserver: [${if (leak) q(store.doh.url + "#" + VPN) else q("https://77.88.8.8/dns-query")}]
+              nameserver: [${if (leak) q(doh.url + "#" + VPN) else q(DIRECT_DNS)}]
               proxy-server-nameserver: ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "https://77.88.8.8/dns-query"]
             """.trimIndent(),
         )
-        // Защита от утечек DNS: все запросы идут зашифрованно через VPN, российские сайты — через Яндекс напрямую
-        // (иначе им виден не тот регион). Без защиты — наоборот: через VPN только заблокированное.
-        val ruDirect = leak && store.mode != Mode.Global
-        if (blockedSites.isNotEmpty() || ruDirect) {
+        if (plan.dnsPolicy.isNotEmpty()) {
             y.appendLine("  nameserver-policy:")
-            if (blockedSites.isNotEmpty()) y.appendLine("    ${q("geosite:" + blockedSites.joinToString(","))}: [${q(store.doh.url + "#" + VPN)}]")
-            if (ruDirect) y.appendLine("    ${q("geosite:category-ru,ru-available-only-inside")}: [${q("https://77.88.8.8/dns-query")}]")
+            for ((domain, server) in plan.dnsPolicy) y.appendLine("    ${q(domain)}: [${q(server)}]")
         }
         if (subs.isNotEmpty()) {
             y.appendLine("proxy-providers:")
@@ -226,7 +275,7 @@ object ConfigBuilder {
         } else {
             y.appendLine("proxy-groups:\n  - { name: ${q(VPN)}, type: select, proxies: [DIRECT] }")
         }
-        y.appendLine("rules: ${list(rules(store))}")
+        y.appendLine("rules: ${list(plan.rules)}")
         if (tunFd != null) {
             y.appendLine(
                 """
