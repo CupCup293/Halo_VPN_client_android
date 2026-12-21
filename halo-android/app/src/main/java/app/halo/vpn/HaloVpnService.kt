@@ -16,7 +16,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.service.quicksettings.TileService
-import app.halo.vpn.core.AppsMode
+import app.halo.vpn.core.AppRoute
 import app.halo.vpn.core.AutoPicker
 import app.halo.vpn.core.ConfigBuilder
 import app.halo.vpn.core.Controller
@@ -105,7 +105,7 @@ class HaloVpnService : VpnService() {
         val pfd = try {
             builder(store).establish()
         } catch (e: NoSelectedApps) {
-            fail("Для режима «Выбранные» выберите хотя бы одно установленное приложение.")
+            fail("Выберите «VPN» или «Правила» хотя бы для одного приложения.")
             return
         } catch (e: Exception) {
             null
@@ -157,8 +157,9 @@ class HaloVpnService : VpnService() {
                 PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE),
             )
         b.setMetered(false)
-        val selected = store.vpnApps - packageName
-        if (store.appsMode == AppsMode.Selected) {
+        val routes = store.appRoutes
+        if (routes.default == AppRoute.Direct) {
+            val selected = routes.allowed(store.blockedApps) - packageName
             var added = 0
             for (app in selected) {
                 try {
@@ -172,7 +173,7 @@ class HaloVpnService : VpnService() {
             if (added == 0) throw NoSelectedApps()
         } else {
             b.addDisallowedApplication(packageName)
-            if (store.appsMode == AppsMode.Except) for (app in store.bypassApps - packageName) runCatching { b.addDisallowedApplication(app) }
+            for (app in routes.excluded(store.blockedApps) - packageName) runCatching { b.addDisallowedApplication(app) }
         }
         return b
     }

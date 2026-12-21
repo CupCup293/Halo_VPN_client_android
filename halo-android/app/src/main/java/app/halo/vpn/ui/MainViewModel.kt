@@ -7,7 +7,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.halo.vpn.HaloVpnService
 import app.halo.vpn.WifiWatcher
-import app.halo.vpn.core.AppsMode
+import app.halo.vpn.core.AppRoute
+import app.halo.vpn.core.AppRoutes
 import app.halo.vpn.core.AutoPicker
 import app.halo.vpn.core.ConfigBuilder
 import app.halo.vpn.core.Conn
@@ -67,9 +68,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val adding = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
     val favorites = MutableStateFlow(store.favorites)
-    val appsMode = MutableStateFlow(store.appsMode)
-    val vpnApps = MutableStateFlow(store.vpnApps)
-    val bypassApps = MutableStateFlow(store.bypassApps)
+    val appRoutes = MutableStateFlow(store.appRoutes)
     val apps = MutableStateFlow<List<AppEntry>?>(null)
     val adblock = MutableStateFlow(store.adblock)
     val wifiAuto = MutableStateFlow(store.wifiAuto)
@@ -376,26 +375,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Приложения ----------
 
-    fun setAppsMode(m: AppsMode) {
-        store.appsMode = m
-        appsMode.value = m
-        reconnectIfOn()
+    fun setDefaultRoute(route: AppRoute) {
+        if (route == AppRoute.Vpn || route == appRoutes.value.default) return
+        saveRoutes(appRoutes.value.copy(default = route))
     }
 
-    /** Переключатель «идёт через VPN» у приложения — смысл зависит от режима. */
-    fun toggleApp(pkg: String) {
-        if (store.appsMode == AppsMode.Selected) {
-            store.vpnApps = store.vpnApps.toMutableSet().apply { if (!add(pkg)) remove(pkg) }
-            vpnApps.value = store.vpnApps
-        } else {
-            store.bypassApps = store.bypassApps.toMutableSet().apply { if (!add(pkg)) remove(pkg) }
-            bypassApps.value = store.bypassApps
+    fun setAppRoute(packages: Set<String>, route: AppRoute) {
+        val targets = packages - blockedApps.value
+        if (targets.isEmpty()) {
+            message.value = "Нет подходящих приложений"
+            return
         }
-        reconnectIfOn()
+        saveRoutes(appRoutes.value.assign(targets, route))
+    }
+
+    private fun saveRoutes(next: AppRoutes) {
+        val old = appRoutes.value
+        if (old == next) return
+        store.appRoutes = next
+        appRoutes.value = next
+        val blocked = blockedApps.value
+        if (old.default != next.default || (next.default == AppRoute.Direct &&
+            old.allowed(blocked) != next.allowed(blocked)) ||
+            (next.default == AppRoute.Rules && old.excluded(blocked) != next.excluded(blocked))) {
+            reconnectIfOn()
+        } else reapply()
     }
 
     fun loadApps() {
-        if (apps.value != null) return
         viewModelScope.launch(Dispatchers.IO) {
             val ctx = getApplication<Application>()
             val pm = ctx.packageManager
@@ -464,7 +471,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         HaloLog.i("приложения", "$pkg: ${if (blocked) "сеть запрещена" else "сеть разрешена"}")
         store.blockedApps = store.blockedApps.toMutableSet().apply { if (blocked) add(pkg) else remove(pkg) }
         blockedApps.value = store.blockedApps
-        reapply()
+        if (appRoutes.value.route(pkg) == AppRoute.Direct) reconnectIfOn() else reapply()
     }
 
     // ---------- Прочие настройки ----------

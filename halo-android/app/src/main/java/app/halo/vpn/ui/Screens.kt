@@ -32,6 +32,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -107,7 +111,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.halo.vpn.BuildConfigInfo
-import app.halo.vpn.core.AppsMode
+import app.halo.vpn.core.AppRoute
 import app.halo.vpn.core.ConfigBuilder
 import app.halo.vpn.core.Core
 import app.halo.vpn.core.Countries
@@ -890,9 +894,7 @@ fun SettingsScreen(vm: MainViewModel, open: (String) -> Unit, showControls: () -
     val adblock by vm.adblock.collectAsState()
     val wifi by vm.wifiAuto.collectAsState()
     val lockdown by vm.lockdown.collectAsState()
-    val appsMode by vm.appsMode.collectAsState()
-    val vpnApps by vm.vpnApps.collectAsState()
-    val bypass by vm.bypassApps.collectAsState()
+    val routes by vm.appRoutes.collectAsState()
     val saver by vm.batterySaver.collectAsState()
     val unrestricted by vm.unrestricted.collectAsState()
     val blocked by vm.blockedApps.collectAsState()
@@ -972,9 +974,9 @@ fun SettingsScreen(vm: MainViewModel, open: (String) -> Unit, showControls: () -
                 "Приложения",
                 when {
                     blocked.isNotEmpty() -> "Без сети: ${blocked.size}"
-                    appsMode == AppsMode.Selected -> if (vpnApps.isEmpty()) "Выберите приложения для VPN" else "Через VPN — только выбранные (${vpnApps.size})"
-                    appsMode == AppsMode.Except && bypass.isNotEmpty() -> "Мимо VPN: ${bypass.size}"
-                    else -> "Все приложения — по режиму"
+                    routes.default == AppRoute.Direct -> "Остальные — напрямую"
+                    routes.vpn.isNotEmpty() || routes.direct.isNotEmpty() -> "VPN: " + routes.vpn.size + " · Напрямую: " + routes.direct.size
+                    else -> "Все приложения — по правилам"
                 },
                 last = false,
             ) { open("apps") }
@@ -1101,59 +1103,119 @@ private fun openSamsungBattery(ctx: Context) {
 
 // ---------- Приложения (mob-1, третий телефон) ----------
 
+private data class RoutePreset(val title: String, val route: AppRoute, val packages: Set<String>)
+private val appPresets = listOf(
+    RoutePreset("Банки РФ · напрямую", AppRoute.Direct, setOf("ru.sberbankmobile", "com.idamob.tinkoff.android", "ru.alfabank.mobile.android", "ru.vtb24.mobilebanking.android")),
+    RoutePreset("Мессенджеры · VPN", AppRoute.Vpn, setOf("org.telegram.messenger", "org.telegram.messenger.web", "com.discord", "com.whatsapp", "org.thoughtcrime.securesms")),
+    RoutePreset("Игры · напрямую", AppRoute.Direct, setOf("com.roblox.client", "com.mojang.minecraftpe", "com.supercell.brawlstars", "com.tencent.ig", "com.activision.callofduty.shooter")),
+    RoutePreset("Торренты · напрямую", AppRoute.Direct, setOf("com.utorrent.client", "com.bittorrent.client", "org.proninyaroslav.libretorrent", "com.delphicoder.flud")),
+)
+
+@Composable
+private fun RouteBar(selected: AppRoute, options: List<AppRoute>, choose: (AppRoute) -> Unit) {
+    val c = LocalHalo.current
+    Row(Modifier.fillMaxWidth().clip(CircleShape).background(c.bg).padding(3.dp).selectableGroup()) {
+        options.forEach { route ->
+            val active = route == selected
+            val fill by animateColorAsState(when {
+                !active -> Color.Transparent
+                route == AppRoute.Vpn -> c.accent
+                route == AppRoute.Direct -> c.text
+                else -> c.container
+            }, label = "appRoute")
+            Box(Modifier.weight(if (route == AppRoute.Vpn) .7f else if (route == AppRoute.Direct) 1.24f else 1f)
+                .clip(CircleShape).background(fill)
+                .selectable(selected = active, role = Role.RadioButton, onClick = { if (!active) choose(route) })
+                .height(44.dp), contentAlignment = Alignment.Center) {
+                T(route.title, size = 13.sp, weight = if (active) Bold else Medium,
+                    color = when {
+                        !active -> c.muted
+                        route == AppRoute.Vpn -> c.onAccent
+                        route == AppRoute.Direct -> c.bg
+                        else -> c.text
+                    })
+            }
+        }
+    }
+}
+
 @Composable
 fun AppsScreen(vm: MainViewModel, onBack: () -> Unit) {
     val c = LocalHalo.current
     val apps by vm.apps.collectAsState()
-    val mode by vm.appsMode.collectAsState()
-    val vpnApps by vm.vpnApps.collectAsState()
-    val bypass by vm.bypassApps.collectAsState()
+    val routes by vm.appRoutes.collectAsState()
     val blocked by vm.blockedApps.collectAsState()
-    var search by rememberSaveable { mutableStateOf<String?>(null) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var exceptions by rememberSaveable { mutableStateOf(false) }
+    var preset by remember { mutableStateOf<RoutePreset?>(null) }
     LaunchedEffect(Unit) { vm.loadApps() }
-
-    fun through(pkg: String) = if (mode == AppsMode.Selected) pkg in vpnApps else pkg !in bypass
-    // Порядок фиксируем при открытии и смене режима: включённые сверху, но строки не прыгают при переключении.
-    val order = remember(apps, mode) { apps?.sortedWith(compareByDescending<AppEntry> { it.pkg in blocked }.thenByDescending { through(it.pkg) }) }
-
-    Column(Modifier.fillMaxSize().then(ScreenPad), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PageTitle("Приложения", "Что идёт через VPN", onBack) {
-            Icon(
-                if (search == null) Icons.Outlined.Search else Icons.Outlined.Close, "Поиск",
-                Modifier.size(34.dp).clip(CircleShape).clickable { search = if (search == null) "" else null }.padding(4.dp), tint = c.text,
-            )
+    val list = remember(apps, search, routes, blocked, exceptions) {
+        apps?.filter {
+            (!exceptions || it.pkg in blocked || routes.route(it.pkg) != routes.default) &&
+                (it.label.contains(search.trim(), true) || it.pkg.contains(search.trim(), true))
         }
-        Segmented(listOf(AppsMode.Selected, AppsMode.Except), mode, { if (it == AppsMode.Selected) "Выбранные" else "Кроме них" }) { vm.setAppsMode(it) }
-        if (search != null) Field(search!!, { search = it }, "Название приложения")
-        if (mode == AppsMode.Selected && vpnApps.isEmpty()) {
-            T("Выберите хотя бы одно установленное приложение, чтобы подключить VPN.", color = c.muted, lines = 2)
+    }
+    val scroll = rememberLazyListState()
+    LaunchedEffect(search, exceptions) { scroll.scrollToItem(0) }
+    Column(Modifier.fillMaxSize().then(ScreenPad), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        PageTitle("Приложения", "По умолчанию для остальных", onBack) {}
+        RouteBar(routes.default, listOf(AppRoute.Rules, AppRoute.Direct)) { vm.setDefaultRoute(it) }
+        Field(search, { search = it }, "Поиск по названию или пакету")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Chip("Все · " + (apps?.size ?: 0), !exceptions) { exceptions = false }
+            Chip("Исключения", exceptions) { exceptions = true }
+            appPresets.forEach { item -> Chip(item.title, false) { preset = item } }
         }
-        T("⛔ — запретить приложению сеть, пока VPN включён. Работает как файрвол.", color = c.muted, lines = 2)
-        val list = order?.filter { search.isNullOrBlank() || it.label.contains(search!!, true) }
         Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(Sz.radius)).background(c.card)) {
-            if (list == null) {
-                T("Загружаю список…", Modifier.padding(18.dp), color = c.muted)
+            if (list.isNullOrEmpty()) {
+                T(if (list == null) "Загружаю список…" else if (exceptions && search.isBlank()) "Исключений пока нет" else "Ничего не найдено",
+                    Modifier.padding(18.dp), color = c.muted)
             } else {
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), state = scroll) {
                     items(list, key = { it.pkg }) { a ->
-                        val isBlocked = a.pkg in blocked
-                        GroupRow(last = a == list.last(), padV = 10.dp, onClick = { if (!isBlocked) vm.toggleApp(a.pkg) }) {
-                            Column(Modifier.weight(1f)) {
-                                T(a.label, size = Sz.body)
-                                if (isBlocked) T("Сеть заблокирована", weight = Medium, color = c.warn)
+                        val denied = a.pkg in blocked
+                        GroupRow(last = a == list.last(), padV = 9.dp) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(c.container), contentAlignment = Alignment.Center) {
+                                        T(a.label.take(1).uppercase(), color = c.accent, weight = Bold)
+                                    }
+                                    Column(Modifier.weight(1f)) {
+                                        T(a.label, size = Sz.body, weight = Semi)
+                                        T(if (denied) "Сеть заблокирована" else a.pkg, size = 12.sp, color = if (denied) c.warn else c.muted)
+                                    }
+                                    Icon(Icons.Outlined.Block, if (denied) "Разрешить сеть" else "Запретить сеть",
+                                        Modifier.size(44.dp).clip(CircleShape).clickable { vm.setAppBlocked(a.pkg, !denied) }.padding(10.dp),
+                                        tint = if (denied) c.warn else c.muted)
+                                }
+                                if (!denied) RouteBar(routes.route(a.pkg), AppRoute.entries) {
+                                    vm.setAppRoute(setOf(a.pkg), it)
+                                }
                             }
-                            Icon(
-                                Icons.Outlined.Block, if (isBlocked) "Разрешить сеть" else "Запретить сеть",
-                                Modifier.size(36.dp).clip(CircleShape)
-                                    .background(if (isBlocked) c.warn.copy(alpha = 0.16f) else Color.Transparent)
-                                    .clickable { vm.setAppBlocked(a.pkg, !isBlocked) }.padding(7.dp),
-                                tint = if (isBlocked) c.warn else c.muted.copy(alpha = 0.7f),
-                            )
-                            if (!isBlocked) HaloSwitch(through(a.pkg))
                         }
                     }
                 }
             }
         }
+        T("«Правила» учитывают сайты и общий режим. «Напрямую» обходит VPN. При смене обхода туннель переподключится.",
+            size = 12.sp, color = c.muted, lines = 4)
+    }
+    preset?.let { item ->
+        val targets = apps.orEmpty().filter { it.pkg in item.packages && it.pkg !in blocked }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { preset = null },
+            title = { T(item.title, weight = Bold, lines = 2) },
+            text = { T(if (targets.isEmpty()) "Нет подходящих приложений" else targets.joinToString { it.label }, lines = 8) },
+            containerColor = c.card,
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    if (targets.isNotEmpty()) vm.setAppRoute(targets.map { it.pkg }.toSet(), item.route)
+                    preset = null
+                }) { T(if (targets.isEmpty()) "Закрыть" else "Применить", color = c.accent) }
+            },
+            dismissButton = {
+                if (targets.isNotEmpty()) androidx.compose.material3.TextButton(onClick = { preset = null }) { T("Отмена") }
+            },
+        )
     }
 }

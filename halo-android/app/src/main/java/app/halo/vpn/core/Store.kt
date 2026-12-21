@@ -18,8 +18,6 @@ enum class Mode(val id: String, val title: String, val hint: String, val chip: S
 
 enum class ThemeMode(val title: String) { Dark("Тёмная"), Light("Светлая"), System("Авто") }
 
-/** Приложения: только выбранные через VPN или все, кроме выбранных. */
-enum class AppsMode { Selected, Except }
 
 data class Subscription(
     val id: String,
@@ -48,19 +46,19 @@ class Store(context: Context) {
         get() = runCatching { ThemeMode.valueOf(p.getString("theme", null)!!) }.getOrDefault(ThemeMode.System)
         set(v) = p.edit().putString("theme", v.name).apply()
 
-    var appsMode: AppsMode
-        get() = runCatching { AppsMode.valueOf(p.getString("appsMode", null)!!) }.getOrDefault(AppsMode.Except)
-        set(v) = p.edit().putString("appsMode", v.name).apply()
-
-    /** Режим «Выбранные»: только эти приложения идут через VPN. */
-    var vpnApps: Set<String>
-        get() = p.getStringSet("vpnApps", emptySet())!!.toSet()
-        set(v) = p.edit().putStringSet("vpnApps", v).apply()
-
-    /** Режим «Кроме них»: эти приложения идут мимо VPN. */
-    var bypassApps: Set<String>
-        get() = p.getStringSet("bypassApps", emptySet())!!.toSet()
-        set(v) = p.edit().putStringSet("bypassApps", v).apply()
+    var appRoutes: AppRoutes
+        get() {
+            fun packages(key: String) = p.getStringSet(key, emptySet())!!.toSet()
+            if (!p.contains("routeDefault")) return AppRoutes.legacy(
+                p.getString("appsMode", null) == "Selected", packages("vpnApps"), packages("bypassApps"))
+            return AppRoutes(
+                if (p.getString("routeDefault", null) == "Direct") AppRoute.Direct else AppRoute.Rules,
+                packages("routeVpn"), packages("routeRules"), packages("routeDirect"))
+        }
+        set(v) {
+            p.edit().putString("routeDefault", v.default.name).putStringSet("routeVpn", v.vpn)
+                .putStringSet("routeRules", v.rules).putStringSet("routeDirect", v.direct).apply()
+        }
 
     var favorites: Set<String>
         get() = p.getStringSet("favorites", emptySet())!!.toSet()

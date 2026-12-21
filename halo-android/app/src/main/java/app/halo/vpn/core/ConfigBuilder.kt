@@ -106,6 +106,7 @@ object ConfigBuilder {
         adblock: Boolean,
         leak: Boolean,
         doh: Doh,
+        forceVpn: Set<String> = emptySet(),
     ): Routing {
         val r = mutableListOf<String>()
         val dns = linkedMapOf<String, String>()
@@ -139,6 +140,15 @@ object ConfigBuilder {
         }
         r += "DOMAIN,$IP_CHECK_DIRECT,DIRECT"
         viaVpn("DOMAIN,$IP_CHECK_VPN")
+        // Explicit application routes precede site routing. Keep firewall and ad blocking in force.
+        if (forceVpn.isNotEmpty()) {
+            sites.filter { it.action == SiteAction.Block }.forEach {
+                val domain = runCatching { IDN.toASCII(it.domain) }.getOrDefault(it.domain)
+                r += "DOMAIN-SUFFIX,$domain,REJECT"
+            }
+            if (adblock) r += "GEOSITE,category-ads-all,REJECT"
+            (forceVpn - blockedApps).sorted().forEach { viaVpn("PROCESS-NAME,$it") }
+        }
         // Свои сайты важнее режима и категорий. Для .рф браузеры передают punycode.
         for (site in sites) {
             val domain = runCatching { IDN.toASCII(site.domain) }.getOrDefault(site.domain)
@@ -149,10 +159,10 @@ object ConfigBuilder {
                     dns["+.$domain"] = vpnDns
                 }
                 SiteAction.Direct -> r += "$matcher,DIRECT"
-                SiteAction.Block -> r += "$matcher,REJECT"
+                SiteAction.Block -> if (forceVpn.isEmpty()) r += "$matcher,REJECT"
             }
         }
-        if (adblock) r += "GEOSITE,category-ads-all,REJECT"
+        if (adblock && forceVpn.isEmpty()) r += "GEOSITE,category-ads-all,REJECT"
         val enabled = CATEGORIES.filter { it.id in categories }
         when (mode) {
             Mode.Blocked -> {
@@ -205,9 +215,10 @@ object ConfigBuilder {
         val saver = store.batterySaver
         val blockedApps = store.blockedApps
         val doh = store.doh
-        val plan = routing(store.mode, store.categories, store.sites, blockedApps, store.adblock, leak, doh)
+        val forceVpn = store.appRoutes.vpn
+        val plan = routing(store.mode, store.categories, store.sites, blockedApps, store.adblock, leak, doh, forceVpn)
         // Приложение определяем только когда есть правила по приложениям.
-        val findProcess = if (blockedApps.isEmpty()) "off" else "strict"
+        val findProcess = if (blockedApps.isEmpty() && forceVpn.isEmpty()) "off" else "strict"
         val y = StringBuilder()
         y.appendLine(
             """
