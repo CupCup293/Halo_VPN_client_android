@@ -17,6 +17,16 @@ case "$flavor" in
 esac
 "$tools/zipalign" -c -P 16 4 "$apk"
 "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$work/manifest.txt"
+if [[ "$flavor" == android ]]; then
+  for entry in app.halo.vpn.HaloTile android.service.quicksettings.action.QS_TILE \
+      android.permission.BIND_QUICK_SETTINGS_TILE app.halo.vpn.HaloWidget \
+      android.appwidget.action.APPWIDGET_UPDATE app.halo.vpn.WidgetToggleActivity; do
+    grep -F "$entry" "$work/manifest.txt" >/dev/null || {
+      echo "Missing phone quick control: $entry" >&2
+      exit 1
+    }
+  done
+fi
 grep -Ei 'android:extractNativeLibs.*(0xffffffff|true)' "$work/manifest.txt" >/dev/null || {
   echo "Compressed libraries require android:extractNativeLibs=true" >&2
   exit 1
