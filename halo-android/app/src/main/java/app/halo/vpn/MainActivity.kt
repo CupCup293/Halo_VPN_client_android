@@ -33,6 +33,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
+    private val resumed = mutableStateOf(false)
     private val updateDialog = mutableStateOf(false)
 
     private val askVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -70,6 +71,12 @@ class MainActivity : ComponentActivity() {
             ) connect()
         }
         setContent {
+            val updates by AppUpdates.ui.collectAsState()
+            LaunchedEffect(resumed.value, updates.version, updates.checking, updates.automatic) {
+                if (!television && resumed.value && !updates.checking && updates.version != null &&
+                    AppUpdates.claimOffer(this@MainActivity)
+                ) updateDialog.value = true
+            }
             val theme by vm.theme.collectAsState()
             val dark = isDark(theme)
             LaunchedEffect(dark) {
@@ -119,6 +126,16 @@ class MainActivity : ComponentActivity() {
 
     private fun scanQr() {
         scan.launch(ScanOptions().setPrompt("Наведите камеру на QR-код подписки").setBeepEnabled(false).setOrientationLocked(false))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed.value = true
+    }
+
+    override fun onPause() {
+        resumed.value = false
+        super.onPause()
     }
 
     override fun onStart() {

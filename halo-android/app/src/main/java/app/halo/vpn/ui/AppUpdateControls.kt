@@ -26,9 +26,9 @@ internal fun AppUpdateControls() {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Приложение · ${BuildConfigInfo.version(context)}")
-        Text("Автообновление скачивает APK по Wi-Fi. Установку подтверждает Android.")
+        Text("Проверка каждые 6 часов в сети без лимита трафика. Halo скачает обновление и предложит установить его. Установку нужно подтвердить в Android.")
         OutlinedButton(onClick = { AppUpdates.setAutomatic(context, !current.automatic) }) {
-            Text("Автозагрузка · ${if (current.automatic) "Вкл" else "Выкл"}")
+            Text("Автообновление · ${if (current.automatic) "Вкл" else "Выкл"}")
         }
         OutlinedButton(enabled = !current.checking, onClick = { AppUpdates.checkNow(context) }) {
             Text(if (current.checking) "Обновление…" else "Проверить обновление")
@@ -47,6 +47,6 @@ internal fun AppUpdateDialog(onClose: () -> Unit) {
         onDismissRequest = onClose,
         title = { Text("Обновление Halo VPN") },
         text = { AppUpdateControls() },
-        confirmButton = { TextButton(onClick = onClose) { Text("Закрыть") } },
+        confirmButton = { TextButton(onClick = onClose) { Text("Позже") } },
     )
 }

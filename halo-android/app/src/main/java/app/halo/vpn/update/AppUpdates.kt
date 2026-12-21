@@ -98,9 +98,9 @@ object AppUpdates {
             wm.cancelUniqueWork(AUTO_NOW)
             return
         }
-        val work = PeriodicWorkRequestBuilder<AppUpdateWorker>(24, TimeUnit.HOURS)
+        val work = PeriodicWorkRequestBuilder<AppUpdateWorker>(CHECK_HOURS, TimeUnit.HOURS)
             .setConstraints(autoConstraints()).build()
-        wm.enqueueUniquePeriodicWork(PERIOD, ExistingPeriodicWorkPolicy.KEEP, work)
+        wm.enqueueUniquePeriodicWork(PERIOD, ExistingPeriodicWorkPolicy.UPDATE, work)
     }
 
     fun onOpen(ctx: Context) {
@@ -122,6 +122,7 @@ object AppUpdates {
             if (p.getLong("ready_code", 0) != ready) return
             val file = apk(ctx)
             if (!file.exists() || file.delete()) {
+                ctx.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
                 p.edit().remove("ready_version").remove("ready_code")
                     .remove("ready_digest").remove("ready_bytes").apply()
             }
@@ -153,9 +154,18 @@ object AppUpdates {
         WorkManager.getInstance(ctx).enqueueUniqueWork(MANUAL, ExistingWorkPolicy.KEEP, work)
     }
 
-    private fun due(ctx: Context): Boolean {
-        val age = System.currentTimeMillis() - prefs(ctx).getLong("checked_at", 0)
-        return age !in 0 until TimeUnit.HOURS.toMillis(12)
+    private fun due(ctx: Context): Boolean =
+        checkDue(System.currentTimeMillis(), prefs(ctx).getLong("checked_at", 0))
+
+    // Only claim an offer while the mobile activity is in the foreground.
+    fun claimOffer(ctx: Context): Boolean {
+        val p = prefs(ctx)
+        if (!p.getBoolean("automatic", true)) return false
+        val ready = saved(ctx) ?: return false
+        if (!offerReady(ui.value.automatic, ready.code, p.getLong("offered_code", 0))) return false
+        p.edit().putLong("offered_code", ready.code).apply()
+        ctx.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        return true
     }
 
     internal suspend fun refresh(ctx: Context, manual: Boolean, attempts: Int): Boolean = lock.withLock {
@@ -187,7 +197,8 @@ object AppUpdates {
                         if (existing == null || existing.code != version.code || existing.sha256 != version.sha256) {
                             publishUi(ctx, "Скачиваю Halo VPN ${version.version}…", busy = true)
                             stage(ctx, current, version)
-                            if (!manual) notifyReady(ctx, version)
+                            if (manual) pref.edit().putLong("offered_code", version.code).apply()
+                            else if (pref.getBoolean("automatic", true)) notifyReady(ctx, version)
                         }
                         "Версия ${version.version} готова к установке."
                     }
